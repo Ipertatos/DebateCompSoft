@@ -28,7 +28,7 @@ export default function AdminDashboard() {
   const { 
     schools, addSchool, removeSchool,
     teams, addTeam, removeTeam,
-    students, addStudent, removeStudent,
+    students, addStudent, removeStudent, updateStudent,
     judges, addJudge, removeJudge, updateJudge,
     classes, addClass, removeClass,
     rounds, addRound, removeRound,
@@ -42,6 +42,9 @@ export default function AdminDashboard() {
   } = useData();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('schools');
+
+  const [editingStudentId, setEditingStudentId] = useState(null);
+  const [editedStudentTeamId, setEditedStudentTeamId] = useState('');
 
   const handleDeleteCompetition = () => {
       const password = prompt('Εισάγετε κωδικό διαχειριστή για διαγραφή του διαγωνισμού:');
@@ -892,13 +895,50 @@ export default function AdminDashboard() {
       <ul className="space-y-2">
         {students.map(s => {
           const team = teams.find(t => t.id === s.teamId);
+          const isEditing = editingStudentId === s.id;
+          
           return (
             <li key={s.id} className="flex justify-between items-center bg-white dark:bg-gray-700 p-3 rounded shadow-sm border dark:border-gray-600">
-              <div>
+              <div className="flex-1">
                 <span className="font-semibold dark:text-white">{s.name}</span>
-                <span className="text-sm text-gray-500 dark:text-gray-300 ml-2">
-                  ({team?.name})
-                </span>
+                {isEditing ? (
+                     <div className="flex gap-2 mt-1">
+                         <select 
+                            value={editedStudentTeamId}
+                            onChange={e => setEditedStudentTeamId(e.target.value)}
+                            className="text-sm border p-1 rounded dark:bg-gray-600 dark:border-gray-500 dark:text-white"
+                         >
+                            <option value="">Επιλογή Ομάδας...</option>
+                            {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                         </select>
+                         <button 
+                            onClick={() => {
+                                updateStudent(s.id, { teamId: editedStudentTeamId });
+                                setEditingStudentId(null);
+                            }}
+                            className="bg-green-600 text-white px-2 py-0.5 rounded text-xs"
+                         >
+                            OK
+                         </button>
+                         <button 
+                            onClick={() => setEditingStudentId(null)}
+                            className="bg-gray-400 text-white px-2 py-0.5 rounded text-xs"
+                         >
+                            X
+                         </button>
+                     </div>
+                ) : (
+                    <span className="text-sm text-gray-500 dark:text-gray-300 ml-2 group relative">
+                      ({team?.name})
+                      <button 
+                        onClick={() => { setEditingStudentId(s.id); setEditedStudentTeamId(s.teamId); }}
+                        className="ml-2 text-blue-500 hover:text-blue-700 text-xs opacity-0 group-hover:opacity-100 transition-opacity"
+                        title="Αλλαγή Ομάδας"
+                      >
+                          <Edit2 className="w-3 h-3 inline" />
+                      </button>
+                    </span>
+                )}
               </div>
               <button onClick={() => removeStudent(s.id)} className="text-red-500 hover:text-red-700 dark:hover:text-red-400">Διαγραφή</button>
             </li>
@@ -1467,7 +1507,7 @@ export default function AdminDashboard() {
         <div className="flex justify-between items-center">
             <h3 className="font-bold text-lg dark:text-white">Βαθμολογίες</h3>
             <div className="flex gap-2">
-                {/* Debug Button */}
+                {/* Debug Button Disabled
                 <button 
                     onClick={handleDebugRandomGrades}
                     className="bg-yellow-600 text-white px-4 py-2 rounded hover:bg-yellow-700 flex items-center gap-2 text-xs font-mono"
@@ -1475,6 +1515,7 @@ export default function AdminDashboard() {
                 >
                     🐞 DEBUG GRADE
                 </button>
+                */}
 
                 {canGenerateRound2 && (
                     <button 
@@ -1947,7 +1988,9 @@ export default function AdminDashboard() {
                                             <div className="text-center text-xs text-gray-400">VS</div>
                                             <div className="flex justify-between items-center p-2 bg-red-50 dark:bg-red-900/30 rounded">
                                                 <div className="flex flex-col">
-                                                    <span className="font-semibold dark:text-white truncate">{t2?.name || 'Bye'}</span>
+                                                    <span className="font-semibold dark:text-white truncate">
+                                                        {match.team2Id ? (t2 ? t2.name : 'Unknown Team') : 'Bye'}
+                                                    </span>
                                                     <span className="text-xs text-gray-500">
                                                         {t2?.category === 'senior' ? 'Λύκειο' : 'Γυμνάσιο'}
                                                     </span>

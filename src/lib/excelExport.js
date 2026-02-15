@@ -19,7 +19,7 @@ export const exportJudgesToExcel = (judges, schools, classes) => {
 };
 
 export const exportScoresToExcel = (scores, students, teams, judges, rounds) => {
-  const data = scores.map(score => {
+  const formatScore = (score) => {
     const student = students.find(s => s.id === score.studentId);
     const team = teams.find(t => t.id === student?.teamId);
     const judge = judges.find(j => j.id === score.judgeId);
@@ -41,11 +41,36 @@ export const exportScoresToExcel = (scores, students, teams, judges, rounds) => 
       'Βαθμολογία': score.scoreValue,
       ...flatCriteria
     };
+  };
+
+  const wb = XLSX.utils.book_new();
+
+  // 1. All Scores Sheet
+  const allData = scores.map(formatScore);
+  const wsAll = XLSX.utils.json_to_sheet(allData);
+  XLSX.utils.book_append_sheet(wb, wsAll, "All Scores");
+
+  // 2. Separate Sheet per Round
+  rounds.forEach((round, index) => {
+      const roundScores = scores.filter(s => s.roundId === round.id);
+      if (roundScores.length > 0) {
+          const roundData = roundScores.map(formatScore);
+          const wsRound = XLSX.utils.json_to_sheet(roundData);
+          
+          // Sanitize sheet name (Excel limit 31 chars, no special chars)
+          let sheetName = round.name.replace(/[:\/\\?*\[\]]/g, "").trim();
+          if (sheetName.length > 30) sheetName = sheetName.substring(0, 30);
+          if (!sheetName) sheetName = `Round ${index + 1}`;
+          
+          // Ensure unique sheet names (simple check)
+          if (wb.SheetNames.includes(sheetName)) {
+              sheetName = `${sheetName} (${index + 1})`;
+          }
+
+          XLSX.utils.book_append_sheet(wb, wsRound, sheetName);
+      }
   });
 
-  const ws = XLSX.utils.json_to_sheet(data);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "Scores");
   XLSX.writeFile(wb, "Scores.xlsx");
 };
 

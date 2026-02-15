@@ -201,6 +201,20 @@ export const DataProvider = ({ children }) => {
     setStudents(prev => prev.filter(s => s.id !== id));
   };
 
+  const updateStudent = async (id, updates) => {
+      // Optimistic update
+      setStudents(prev => prev.map(s => s.id === id ? { ...s, ...updates } : s));
+      try {
+          await fetch(`${API_URL}/students/${id}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(updates)
+          });
+      } catch (e) {
+          console.error("Failed to update student", e);
+      }
+  };
+
   const addJudge = async (judge) => {
     if (!currentCompetition) return;
     const newJudge = { ...judge, id: Date.now().toString(), competitionId: currentCompetition.id };
@@ -554,7 +568,7 @@ export const DataProvider = ({ children }) => {
       competitions, addCompetition, removeCompetition, currentCompetition, setCurrentCompetition,
       schools, addSchool, removeSchool,
       teams, addTeam, removeTeam,
-      students, addStudent, removeStudent,
+      students, addStudent, removeStudent, updateStudent,
       judges, addJudge, removeJudge, updateJudge,
       classes, addClass, removeClass,
       rounds, addRound, removeRound, updateRoundStatus,

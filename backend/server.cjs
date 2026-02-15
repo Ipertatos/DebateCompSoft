@@ -14,29 +14,49 @@ app.use((req, res, next) => {
   next();
 });
 
-// Helper for async db operations
-const query = (sql, params = []) => {
-  return new Promise((resolve, reject) => {
-    db.all(sql, params, (err, rows) => {
-      if (err) {
-        console.error('Database Query Error:', err.message, 'SQL:', sql, 'Params:', params);
-        reject(err);
-      }
-      else resolve(rows);
-    });
-  });
+// Convert ? placeholders to PostgreSQL $1, $2, ...
+function toPgPlaceholders(sql, params = []) {
+  let i = 0;
+  const pgSql = sql.replace(/\?/g, () => `$${++i}`);
+  return [pgSql, params];
+}
+
+// Quote camelCase columns for PostgreSQL
+function quoteCamelColumns(sql) {
+  const cols = ['competitionId', 'schoolId', 'teamId', 'classId', 'assignedClassId',
+    'judgeId2', 'judgeId3', 'judgeId', 'team1Id', 'team2Id', 'roundId', 'studentId',
+    'senderId', 'receiverId', 'scoreValue', 'criteriaScores', 'speakerRole', 'isChairman'];
+  let s = sql;
+  for (const col of cols) {
+    const re = new RegExp(`\\b${col.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g');
+    s = s.replace(re, `"${col}"`);
+  }
+  return s;
+}
+
+// Helper for async db operations (PostgreSQL)
+const query = async (sql, params = []) => {
+  const quoted = quoteCamelColumns(sql);
+  const [pgSql, pgParams] = toPgPlaceholders(quoted, params);
+  try {
+    const result = await db.query(pgSql, pgParams);
+    return result.rows;
+  } catch (err) {
+    console.error('Database Query Error:', err.message, 'SQL:', pgSql, 'Params:', pgParams);
+    throw err;
+  }
 };
 
-const run = (sql, params = []) => {
-  return new Promise((resolve, reject) => {
-    db.run(sql, params, function (err) {
-      if (err) {
-        console.error('Database Run Error:', err.message, 'SQL:', sql, 'Params:', params);
-        reject(err);
-      }
-      else resolve(this);
-    });
-  });
+const run = async (sql, params = []) => {
+  const quoted = quoteCamelColumns(sql);
+  const [pgSql, pgParams] = toPgPlaceholders(quoted, params);
+  try {
+    const result = await db.query(pgSql, pgParams);
+    return result;
+  } catch (err) {
+    console.error('Database Run Error:', err.message, 'SQL:', pgSql, 'Params:', pgParams);
+    throw err;
+  }
 };
 
 // --- Routes ---
@@ -44,7 +64,8 @@ const run = (sql, params = []) => {
 // Competitions
 app.get('/api/competitions', async (req, res) => {
   try {
-    const rows = await query('SELECT * FROM competitions');
+    // Exclude competitions explicitly marked as 'unactive'
+    const rows = await query("SELECT * FROM competitions WHERE status != 'unactive' OR status IS NULL");
     res.json(rows);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -193,8 +214,9 @@ app.post('/api/teams', async (req, res) => {
   const { id, name, type, schoolId, category, competitionId } = req.body;
   if (!id || !name) return res.status(400).json({ error: 'Missing required fields: id, name' });
   try {
-    await run('INSERT INTO teams (id, name, type, schoolId, category, competitionId) VALUES (?, ?, ?, ?, ?, ?)', [id, name, type, schoolId, category, competitionId]);
-    res.json({ id, name, type, schoolId, category, competitionId });
+    const safeSchoolId = (schoolId && String(schoolId).trim()) ? schoolId : null;
+    await run('INSERT INTO teams (id, name, type, schoolId, category, competitionId) VALUES (?, ?, ?, ?, ?, ?)', [id, name, type, safeSchoolId, category, competitionId]);
+    res.json({ id, name, type, schoolId: safeSchoolId, category, competitionId });
   } catch (err) { 
     console.error(err);
     res.status(500).json({ error: err.message }); 
@@ -236,6 +258,29 @@ app.delete('/api/students/:id', async (req, res) => {
     await run('DELETE FROM students WHERE id = ?', [req.params.id]);
     res.json({ message: 'Deleted' });
   } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.put('/api/students/:id', async (req, res) => {
+    const { id } = req.params;
+    const { name, teamId } = req.body;
+    try {
+        let fields = [];
+        let params = [];
+        
+        if (name !== undefined) { fields.push('name = ?'); params.push(name); }
+        if (teamId !== undefined) { fields.push('teamId = ?'); params.push(teamId); }
+        
+        if (fields.length === 0) return res.status(400).json({ error: 'No fields to update' });
+        
+        params.push(id);
+        const sql = `UPDATE students SET ${fields.join(', ')} WHERE id = ?`;
+        
+        await run(sql, params);
+        res.json({ id, message: 'Updated' });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: err.message });
+    }
 });
 
 // Judges
@@ -303,9 +348,11 @@ app.post('/api/judges', async (req, res) => {
   if (!id || !name || !pin) return res.status(400).json({ error: 'Missing required fields: id, name, pin' });
   try {
     const isChair = isChairman ? 1 : 0;
+    const safeClassId = (assignedClassId && assignedClassId.trim()) ? assignedClassId : null;
+    const safeSchoolId = (schoolId && schoolId.trim()) ? schoolId : null;
     await run('INSERT INTO judges (id, name, pin, assignedClassId, schoolId, competitionId, isChairman, exclusions) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', 
-        [id, name, pin, assignedClassId, schoolId, competitionId, isChair, exclusions || '']);
-    res.json({ id, name, pin, assignedClassId, schoolId, competitionId, isChairman: isChair, exclusions: exclusions || '' });
+        [id, name, pin, safeClassId, safeSchoolId, competitionId, isChair, exclusions || '']);
+    res.json({ id, name, pin, assignedClassId: safeClassId, schoolId: safeSchoolId, competitionId, isChairman: isChair, exclusions: exclusions || '' });
   } catch (err) { 
     console.error(err);
     res.status(500).json({ error: err.message }); 
@@ -332,8 +379,8 @@ app.put('/api/judges/:id', async (req, res) => {
     
     if (name !== undefined) { fields.push('name = ?'); params.push(name); }
     if (pin !== undefined) { fields.push('pin = ?'); params.push(pin); }
-    if (assignedClassId !== undefined) { fields.push('assignedClassId = ?'); params.push(assignedClassId); }
-    if (schoolId !== undefined) { fields.push('schoolId = ?'); params.push(schoolId); }
+    if (assignedClassId !== undefined) { fields.push('assignedClassId = ?'); params.push((assignedClassId && String(assignedClassId).trim()) ? assignedClassId : null); }
+    if (schoolId !== undefined) { fields.push('schoolId = ?'); params.push((schoolId && String(schoolId).trim()) ? schoolId : null); }
     if (isChairman !== undefined) { fields.push('isChairman = ?'); params.push(isChair); }
     if (exclusions !== undefined) { fields.push('exclusions = ?'); params.push(exclusions); }
 

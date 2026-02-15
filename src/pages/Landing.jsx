@@ -21,6 +21,8 @@ export default function Landing() {
   const [newCompName, setNewCompName] = useState('');
   const [newCompLevel, setNewCompLevel] = useState('gymnasio');
   const [newCompType, setNewCompType] = useState('ditoi');
+  const [createCompPassword, setCreateCompPassword] = useState('');
+  const [createCompError, setCreateCompError] = useState('');
 
   const [adminPassword, setAdminPassword] = useState('');
   const [showAdminLogin, setShowAdminLogin] = useState(false);
@@ -44,22 +46,21 @@ export default function Landing() {
     }
   };
 
-  const handleCreateCompetition = async () => {
+  const handleCreateCompetition = async (e) => {
+      e?.preventDefault();
       if (!newCompName.trim()) return;
-      
-      const password = prompt('Εισάγετε κωδικό διαχειριστή για επιβεβαίωση:');
-      if (password !== 'admin123') { // Hardcoded for simplicity as requested
-          alert('Λάθος κωδικός πρόσβασης');
+      if (createCompPassword !== 'admin123') { // Hardcoded for simplicity as requested
+          setCreateCompError('Λάθος κωδικός πρόσβασης');
           return;
       }
 
+      setCreateCompError('');
       const comp = await addCompetition(newCompName, new Date().toISOString(), newCompLevel, newCompType);
       setNewCompName('');
       setNewCompLevel('gymnasio');
       setNewCompType('ditoi');
+      setCreateCompPassword('');
       setIsCreating(false);
-      // Optional: Auto-select?
-      // setCurrentCompetition(comp);
   };
 
   return (
@@ -90,13 +91,14 @@ export default function Landing() {
                 </div>
 
                 {isCreating && (
-                    <div className="flex flex-col gap-2 mb-4 animate-in fade-in slide-in-from-top-2">
+                    <form onSubmit={handleCreateCompetition} className="flex flex-col gap-2 mb-4 animate-in fade-in slide-in-from-top-2">
                         <input 
                             value={newCompName}
                             onChange={e => setNewCompName(e.target.value)}
                             placeholder="Όνομα Διαγωνισμού"
                             className="w-full border p-2 rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                             autoFocus
+                            required
                         />
                         <div className="flex gap-2">
                              <select 
@@ -116,13 +118,22 @@ export default function Landing() {
                                  <option value="protreptikoi">Προτρεπτικός</option>
                              </select>
                         </div>
+                        <input
+                            type="password"
+                            value={createCompPassword}
+                            onChange={e => { setCreateCompPassword(e.target.value); setCreateCompError(''); }}
+                            placeholder="Κωδικός διαχειριστή για επιβεβαίωση"
+                            className="w-full border p-2 rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                            autoComplete="off"
+                        />
+                        {createCompError && <p className="text-red-500 text-sm">{createCompError}</p>}
                         <button 
-                            onClick={handleCreateCompetition}
+                            type="submit"
                             className="bg-green-600 text-white px-3 py-2 rounded hover:bg-green-700 w-full"
                         >
                             Δημιουργία
                         </button>
-                    </div>
+                    </form>
                 )}
 
                 <div className="space-y-2 max-h-60 overflow-y-auto">

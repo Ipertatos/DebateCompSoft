@@ -466,8 +466,18 @@ const generateRankedPairings = (standings, judges, classes, roundPrefix) => {
             let i = 0;
             let j = list.length - 1;
             while (i < j) {
-                const t1 = { id: list[i].teamId, schoolId: list[i].schoolId };
-                const t2 = { id: list[j].teamId, schoolId: list[j].schoolId };
+                const item1 = list[i];
+                const item2 = list[j];
+                
+                const t1 = { id: item1.teamId, schoolId: item1.schoolId, schoolName: item1.schoolName };
+                const t2 = { id: item2.teamId, schoolId: item2.schoolId, schoolName: item2.schoolName };
+
+                if (!t1.id || !t2.id) {
+                    console.error("Missing team ID in pairing:", item1, item2);
+                    // Fallback: try to use 'id' if 'teamId' is missing (in case standings structure is different)
+                    if (!t1.id && item1.id) t1.id = item1.id;
+                    if (!t2.id && item2.id) t2.id = item2.id;
+                }
 
                 let assignedJudges = findJudges(judges, usedJudgeIds, t1, t2);
                 assignedJudges.forEach(j => usedJudgeIds.add(j.id));
@@ -485,9 +495,12 @@ const generateRankedPairings = (standings, judges, classes, roundPrefix) => {
                 j--;
             }
             if (i === j) {
+                const item = list[i];
+                const t1 = { id: item.teamId || item.id, schoolId: item.schoolId }; // Fallback to item.id
+                
                 matches.push({
                     id: `${roundPrefix}_${groupName}_bye_${Math.random().toString(36).substr(2, 5)}`,
-                    team1Id: list[i].teamId,
+                    team1Id: t1.id,
                     team2Id: null,
                     judgeId: null,
                     judgeId2: null,
