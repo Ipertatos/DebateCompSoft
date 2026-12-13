@@ -1,7 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { useData } from '../context/DataContext';
-import { LogOut, Save, Moon, Sun, Type } from 'lucide-react';
+import { LogOut, Save, Moon, Sun, Type, Lock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+
+const criterionKind = (name) => {
+  if (!name) return 'other';
+  if (name.includes('Ομαδικότητα') || name.startsWith('Ο')) return 'teamwork';
+  if (name.startsWith('E') || name.startsWith('Ε') || name.includes('Επιχειρηματολογία')) return 'arg';
+  if (name.startsWith('A') || name.startsWith('Α') || name.includes('Αντίλογος') || name.includes('Αντίκρουση')) return 'rebuttal';
+  return 'other';
+};
+
+const isCautiousMark = (val) => {
+  const n = parseFloat(val);
+  return !isNaN(n) && Number.isInteger(n) && (n <= 3 || n >= 9);
+};
 
 export default function JudgeDashboard() {
   const { 
@@ -9,7 +22,7 @@ export default function JudgeDashboard() {
     students, 
     teams,
     rounds, 
-    scores, addScore,
+    scores, addScore, finalizeScore, fetchData,
     messages, sendMessage,
     logout,
     darkMode, toggleDarkMode,
@@ -49,7 +62,10 @@ export default function JudgeDashboard() {
 
   // Local state for grading inputs before submission
   const [currentGrades, setCurrentGrades] = useState({});
-  const [speakerRoles, setSpeakerRoles] = useState({}); // studentId -> '1' | '2' | '3'
+  // Position-centric: which student is at each position (allows same student in multiple positions)
+  const [positionAssignments, setPositionAssignments] = useState({}); // { [teamId]: { '1': studentId, '2': studentId, ... } }
+  const [teamTeamwork, setTeamTeamwork] = useState({}); // ditoi: one Ομαδικότητα per team
+  const [speakerComments, setSpeakerComments] = useState({});
   const [isLargeFont, setIsLargeFont] = useState(false);
 
   useEffect(() => {
@@ -69,7 +85,7 @@ export default function JudgeDashboard() {
 
   // Filter students for this judge based on Round Match
   // In Protreptikoi, a judge can be assigned to multiple "matches" (one per student) in the same room.
-  const myMatches = matches.filter(m => (m.judgeId === currentUser.id || m.judgeId2 === currentUser.id || m.judgeId3 === currentUser.id) && m.roundId === selectedRoundId);
+  const myMatches = matches.filter(m => (m.judgeId === currentUser.id || m.judgeId2 === currentUser.id || m.judgeId3 === currentUser.id || m.judgeId4 === currentUser.id) && m.roundId === selectedRoundId);
   const currentMatch = myMatches[0]; // Keep reference to first match for room info etc.
 
   // Get teams in this match
@@ -83,6 +99,7 @@ export default function JudgeDashboard() {
   
   // Force Protreptikoi Logic if only 1 team is present and it is Protreptikoi
   const isProtreptikoiComp = currentCompetition?.type === 'protreptikoi';
+  const isDitoi = currentCompetition?.type === 'ditoi';
   
   myTeams = myTeams.filter(Boolean);
   // Remove duplicates if any (shouldn't be in Protreptikoi logic but safe to do)
@@ -99,33 +116,95 @@ export default function JudgeDashboard() {
   const getExistingScore = (studentId) => {
     return scores.find(s => s.studentId === studentId && s.judgeId === currentUser.id && s.roundId === selectedRoundId);
   };
+
+  const myScoresThisRound = scores.filter(s => s.judgeId === currentUser.id && s.roundId === selectedRoundId);
+  const isMySubmissionFinal = myScoresThisRound.length > 0 && myScoresThisRound.every(s => s.isFinal === 1 || s.isFinal === true);
+
+  // Helper used by handleFinalizeAll - must be defined after getStudentAtPosition, getOfficialRoleSetter, etc.
+  const getMissingPositionsForFinalize = () => {
+    const missing = [];
+    const isEikonikes = currentCompetition?.type === 'eikonikes';
+    const roleLabels = isEikonikes
+      ? ['1ος δικηγόρος', '1ος μάρτυρας', '2ος μάρτυρας', '3ος μάρτυρας', '2ος δικηγόρος']
+      : ['1ος Ομιλητής', '2ος Ομιλητής', '3ος Ομιλητής'];
+    const maxRoles = isEikonikes ? 5 : 3;
+
+    if (isProtreptikoiComp) {
+      for (const s of myStudents) {
+        const hasScore = myScoresThisRound.some(sc => sc.studentId === s.id);
+        if (!hasScore) {
+          missing.push({ teamName: s.name, label: s.name, reason: 'Λείπει βαθμολογία' });
+        }
+      }
+      return missing;
+    }
+
+    for (const team of myTeams) {
+      if (!team) continue;
+      for (let r = 1; r <= maxRoles; r++) {
+        const role = String(r);
+        const studentId = getStudentAtPosition(team.id, role);
+        const roleLabel = roleLabels[r - 1] || `Θέση ${r}`;
+        if (!studentId) {
+          missing.push({ teamName: team.name, label: roleLabel, reason: 'Δεν έχει ανατεθεί μαθητής' });
+        } else {
+          const hasScore = myScoresThisRound.some(sc => sc.studentId === studentId && (sc.speakerRole || '') === role);
+          if (!hasScore) {
+            const student = students.find(s => s.id === studentId);
+            missing.push({ teamName: team.name, label: `${roleLabel}${student ? ` (${student.name})` : ''}`, reason: 'Λείπει βαθμολογία' });
+          }
+        }
+      }
+    }
+    return missing;
+  };
+
+  const handleFinalizeAll = async () => {
+    const toFinalize = myScoresThisRound.filter(s => !(s.isFinal === 1 || s.isFinal === true));
+    if (toFinalize.length === 0) {
+      alert('Όλες οι βαθμολογίες σας έχουν ήδη υποβληθεί οριστικά.');
+      return;
+    }
+
+    const missing = getMissingPositionsForFinalize();
+    if (missing.length > 0) {
+      const list = missing.map(m => `• ${m.teamName}: ${m.label} – ${m.reason}`).join('\n');
+      alert(`Δεν μπορείτε να κάνετε οριστική υποβολή. Υπάρχουν κενές θέσεις:\n\n${list}\n\nΠαρακαλώ συμπληρώστε όλες τις βαθμολογίες και προσπαθήστε ξανά.`);
+      return;
+    }
+
+    try {
+      for (const sc of toFinalize) {
+        await finalizeScore(sc.id);
+      }
+      await fetchData();
+      alert('Η βαθμολογία σας έχει υποβληθεί οριστικά και δεν μπορεί να αλλαχθεί.');
+    } catch (err) {
+      alert(err.message || 'Σφάλμα κατά την οριστική υποβολή.');
+    }
+  };
   const roundCriteria = selectedRound?.criteria || [];
 
-  const handleCriterionChange = (studentId, criterionName, value) => {
+  // Key grades by studentId__role so same student at different positions has independent scores
+  const gradeKey = (studentId, role) => role ? `${studentId}__${role}` : studentId;
+
+  const handleCriterionChange = (studentId, role, criterionName, value) => {
       setCurrentGrades(prev => {
           const newGrades = { ...prev };
-          
-          // Helper to safely update a student's grade
-          const updateStudentGrade = (sId, cName, val) => {
-              if (!newGrades[sId]) newGrades[sId] = {};
-              newGrades[sId] = {
-                  ...newGrades[sId],
-                  [cName]: val
-              };
+          const key = gradeKey(studentId, role);
+
+          const updateStudentGrade = (k, cName, val) => {
+              if (!newGrades[k]) newGrades[k] = {};
+              newGrades[k] = { ...newGrades[k], [cName]: val };
           };
 
-          // Update the target student
-          updateStudentGrade(studentId, criterionName, value);
+          updateStudentGrade(key, criterionName, value);
 
-          // If "Teamwork", sync with teammates
-          if (criterionName.includes('Ομαδικότητα') || criterionName.startsWith('Ο')) {
+          if (!isDitoi && (criterionName.includes('Ομαδικότητα') || criterionName.startsWith('Ο'))) {
               const student = students.find(s => s.id === studentId);
-              if (student) {
-                  // Find teammates in the current match view (myStudents)
+              if (student && role) {
                   const teammates = myStudents.filter(s => s.teamId === student.teamId && s.id !== studentId);
-                  teammates.forEach(tm => {
-                      updateStudentGrade(tm.id, criterionName, value);
-                  });
+                  teammates.forEach(tm => updateStudentGrade(gradeKey(tm.id, role), criterionName, value));
               }
           }
 
@@ -133,21 +212,34 @@ export default function JudgeDashboard() {
       });
   };
 
-  const handleRoleChange = (studentId, role) => {
-      setSpeakerRoles(prev => ({ ...prev, [studentId]: role }));
+  const handlePositionStudentChange = (teamId, role, studentId) => {
+      if (isDitoi && studentId) {
+          const taken = ['1', '2', '3'].some(r => r !== role && positionAssignments[teamId]?.[r] === studentId);
+          if (taken) {
+              alert('Ο μαθητής είναι ήδη σε άλλη θέση αυτής της ομάδας.');
+              return;
+          }
+      }
+      setPositionAssignments(prev => ({
+        ...prev,
+        [teamId]: { ...(prev[teamId] || {}), [role]: studentId || undefined }
+      }));
   };
 
-    const getRole = (studentId) => {
-      // Prioritize local state (user selection), fallback to existing score
-      // For Protreptikoi single student, auto-return '1'
-      const match = matches.find(m => m.roundId === selectedRoundId && (m.team1Id || m.team2Id)); // Crude check
-      // Better: check if current competition type is protreptikoi
-      // Note: isProtreptikoiComp variable is available in scope but might not be defined inside this function if it's outside render...
-      // actually getRole is inside component, so we can use currentCompetition.
-      if (currentCompetition?.type === 'protreptikoi') return '1';
-      
-      const role = speakerRoles[studentId] || getExistingScore(studentId)?.speakerRole || '';
-      return role;
+    // Get which student is at a given position (for role setter: local state; others: from role setter's scores)
+    const getStudentAtPosition = (teamId, role) => {
+      if (currentCompetition?.type === 'protreptikoi') {
+        const teamStudents = myStudents.filter(s => s.teamId === teamId);
+        return teamStudents[0]?.id;
+      }
+      if (isRoleSetter) {
+        return positionAssignments[teamId]?.[role];
+      }
+      const setterScore = scores.find(s =>
+        s.judgeId === roleSetterId && s.roundId === selectedRoundId && s.speakerRole === role &&
+        (students.find(st => st.id === s.studentId)?.teamId === teamId)
+      );
+      return setterScore?.studentId;
     };
 
     // Logic to lock speaker roles:
@@ -164,11 +256,13 @@ export default function JudgeDashboard() {
         const j1 = judges.find(j => j.id === currentMatch.judgeId);
         const j2 = judges.find(j => j.id === currentMatch.judgeId2);
         const j3 = judges.find(j => j.id === currentMatch.judgeId3);
+        const j4 = judges.find(j => j.id === currentMatch.judgeId4);
         
         // Check for Chairman
         if (j1?.isChairman) return j1.id;
         if (j2?.isChairman) return j2.id;
         if (j3?.isChairman) return j3.id;
+        if (j4?.isChairman) return j4.id;
         
         // If no chairman, default to Judge 1
         return currentMatch.judgeId;
@@ -177,9 +271,41 @@ export default function JudgeDashboard() {
     const roleSetterId = getOfficialRoleSetter();
     const isRoleSetter = currentUser.id === roleSetterId;
 
+    useEffect(() => {
+      if (!isRoleSetter || !currentMatch) return;
+      const setterScores = scores.filter(s => s.judgeId === roleSetterId && s.roundId === selectedRoundId);
+      const derived = {};
+      setterScores.forEach(sc => {
+        const team = teams.find(t => students.find(s => s.id === sc.studentId)?.teamId === t.id);
+        if (team && sc.speakerRole) {
+          if (!derived[team.id]) derived[team.id] = {};
+          derived[team.id][sc.speakerRole] = sc.studentId;
+        }
+      });
+      if (Object.keys(derived).length > 0) {
+        setPositionAssignments(prev => {
+          const merged = { ...prev };
+          Object.keys(derived).forEach(tid => {
+            merged[tid] = { ...(merged[tid] || {}), ...derived[tid] };
+          });
+          return merged;
+        });
+      }
+    }, [scores, roleSetterId, selectedRoundId, teams, students, isRoleSetter, currentMatch?.id]);
+
     // Get role from ANY judge (prioritizing setter)
+    const getRoleFromPosition = (studentId) => {
+        for (const t of (myTeams || [])) {
+          if (!t) continue;
+          for (const r of ['1','2','3','4','5']) {
+            if (getStudentAtPosition(t.id, r) === studentId) return r;
+          }
+        }
+        return '';
+    };
+
     const getLockedRole = (studentId) => {
-        if (isRoleSetter) return getRole(studentId); // I am the setter, use my state
+        if (isRoleSetter) return getRoleFromPosition(studentId);
 
         // Find score from role setter
         const setterScore = scores.find(s => s.studentId === studentId && s.judgeId === roleSetterId && s.roundId === selectedRoundId);
@@ -195,124 +321,121 @@ export default function JudgeDashboard() {
 
     const getDisplayedRole = (studentId) => {
         if (currentCompetition?.type === 'protreptikoi') return '1';
-        return isRoleSetter ? getRole(studentId) : getLockedRole(studentId);
+        return isRoleSetter ? getRoleFromPosition(studentId) : getLockedRole(studentId);
     };
 
-    const isFirstProp = (studentId) => {
-      if (!currentMatch) return false;
-      const student = students.find(s => s.id === studentId);
-      if (!student) return false;
-      
-      // Check if student is in Team 1 (Proposition)
-      // Must verify match structure: team1Id is Proposition
-      // In Protreptikoi, there is no "Proposition/Opposition", just students.
-      if (isProtreptikoiComp) return false;
-
-      const isTeam1 = student.teamId === currentMatch.team1Id;
-      
-      const role = getRole(studentId);
-      return isTeam1 && role === '1';
+    const isFirstProp = (teamId, role) => {
+      if (!currentMatch || isProtreptikoiComp) return false;
+      if (currentCompetition?.type === 'eikonikes') return false; // No Rebuttal N/A or E doubling in eikonikes
+      return teamId === currentMatch.team1Id && role === '1';
     };
 
-  const submitGrade = (studentId) => {
-    // 1. Check if Round is Completed
+    const getExistingScoreForPosition = (studentId, speakerRole) => {
+      return scores.find(s => s.studentId === studentId && s.judgeId === currentUser.id && s.roundId === selectedRoundId && s.speakerRole === speakerRole);
+    };
+
+  const readCriterionValue = (studentId, role, teamId, criterion, teamworkOverride) => {
+      const studentGrades = currentGrades[gradeKey(studentId, role)] || currentGrades[studentId] || {};
+      const existing = role ? getExistingScoreForPosition(studentId, role) : getExistingScore(studentId);
+      const kind = criterionKind(criterion.name);
+      const isProp1 = teamId && role ? isFirstProp(teamId, role) : false;
+
+      if (isDitoi && isProp1 && kind === 'rebuttal') {
+          const arg = roundCriteria.find(c => criterionKind(c.name) === 'arg');
+          if (!arg) return NaN;
+          return readCriterionValue(studentId, role, teamId, arg, teamworkOverride);
+      }
+
+      let valStr;
+      if (isDitoi && kind === 'teamwork') {
+          valStr = teamworkOverride !== undefined ? teamworkOverride : teamTeamwork[teamId];
+          if (valStr === undefined || valStr === '') valStr = studentGrades[criterion.name];
+      } else {
+          valStr = studentGrades[criterion.name];
+      }
+      if (valStr === undefined || valStr === '') {
+          valStr = existing?.criteriaScores?.[criterion.name];
+      }
+      return parseFloat(valStr);
+  };
+
+  const buildSpeakerScore = (studentId, role, teamId, alertOnError, teamworkOverride) => {
+      const existing = role ? getExistingScoreForPosition(studentId, role) : getExistingScore(studentId);
+      const isProp1 = isFirstProp(teamId, role);
+      const minScore = isDitoi ? 1 : 0;
+      let total = 0;
+      const criteriaScores = {};
+      let argVal = null;
+
+      for (const c of roundCriteria) {
+          const kind = criterionKind(c.name);
+          if (isDitoi && isProp1 && kind === 'rebuttal') continue;
+          if (!isDitoi && isProp1 && kind === 'rebuttal') {
+              criteriaScores[c.name] = 0;
+              continue;
+          }
+
+          const val = readCriterionValue(studentId, role, teamId, c, teamworkOverride);
+          if (isNaN(val) || val < minScore || val > c.max || !Number.isInteger(val)) {
+              if (alertOnError) {
+                  alert(`Παρακαλώ εισάγετε έγκυρη ακέραια βαθμολογία για το κριτήριο "${c.name}" (${minScore}-${c.max}).`);
+              }
+              return null;
+          }
+
+          let finalVal = val;
+          if (!isDitoi && isProp1 && kind === 'arg') finalVal = val * 2;
+          if (kind === 'arg') argVal = val;
+          total += finalVal;
+          criteriaScores[c.name] = val;
+      }
+
+      if (isDitoi && isProp1) {
+          const rebuttal = roundCriteria.find(c => criterionKind(c.name) === 'rebuttal');
+          if (rebuttal) {
+              if (argVal === null) {
+                  if (alertOnError) alert('Συμπληρώστε πρώτα την Επιχειρηματολογία του Πρώτου Ομιλητή του Λόγου.');
+                  return null;
+              }
+              criteriaScores[rebuttal.name] = argVal;
+              total += argVal;
+          }
+      }
+
+      const commentKey = gradeKey(studentId, role);
+      const comment = speakerComments[commentKey] !== undefined ? speakerComments[commentKey] : (existing?.comment || '');
+      return { total, criteriaScores, comment };
+  };
+
+  const submitGrade = (studentId, role) => {
     if (isRoundCompleted) {
         alert('Ο γύρος έχει ολοκληρωθεί. Δεν επιτρέπονται αλλαγές.');
         return;
     }
 
-    // 2. Check for max 3 students limit per team
     const currentStudent = students.find(s => s.id === studentId);
     if (!currentStudent) return;
-    
+
+    const studentGrades = currentGrades[gradeKey(studentId, role)] || currentGrades[studentId] || {};
     const teamId = currentStudent.teamId;
-    
-    // Find all scores by this judge for this round
-    const myRoundScores = scores.filter(s => s.judgeId === currentUser.id && s.roundId === selectedRoundId);
-    
-    // Count how many students from the SAME TEAM have already been scored
-    let teamScoreCount = 0;
-    let isUpdate = false;
-
-    for (const sc of myRoundScores) {
-        const s = students.find(st => st.id === sc.studentId);
-        // Check if the scored student belongs to the same team
-        if (s && s.teamId === teamId) {
-            teamScoreCount++;
-            if (s.id === studentId) isUpdate = true;
-        }
-    }
-
-    // If we are adding a NEW score (not updating) and we already have 3, BLOCK IT.
-    if (!isUpdate && teamScoreCount >= 3) {
-        alert('ΠΡΟΣΟΧΗ: Επιτρέπεται η βαθμολόγηση μόνο 3 ομιλητών ανά ομάδα. Παρακαλώ ελέγξτε τις βαθμολογίες σας.');
-        return;
-    }
-
-    const studentGrades = currentGrades[studentId] || {};
-    const displayedRole = getDisplayedRole(studentId);
-
-    // Ditoi: Check if role is set by Chair
-    // Protreptikoi: Skip this check (no role locking needed)
-    if (!isProtreptikoiComp && !isRoleSetter && !displayedRole && roundCriteria.length > 0) {
-        alert('Ο Πρόεδρος (ή ο 1ος Κριτής) δεν έχει ορίσει ακόμα τη σειρά των ομιλητών.');
-        return;
-    }
-
-    const role = displayedRole;
-
     if (!role && roundCriteria.length > 0) {
-        alert('Παρακαλώ επιλέξτε τη θέση του ομιλητή (1ος, 2ος, 3ος).');
+        alert('Παρακαλώ επιλέξτε μαθητή για αυτή τη θέση.');
         return;
     }
-    
+
     if (roundCriteria.length > 0) {
-        let total = 0;
-        const criteriaScores = {};
-        const isProp1 = isFirstProp(studentId);
-        
-        for (const c of roundCriteria) {
-            // Check if criterion applies
-            // Update logic to check specifically for 'A' (Αντίκρουση)
-            if (isProp1 && (c.name.startsWith('A') || c.name.startsWith('Α'))) {
-                // Skip validation and value for Rebuttal
-                criteriaScores[c.name] = 0;
-                continue;
-            }
-
-            let valStr = studentGrades[c.name];
-            // If not in local state, check existing
-            if (valStr === undefined) {
-                 valStr = getExistingScore(studentId)?.criteriaScores?.[c.name];
-            }
-
-            const val = parseFloat(valStr);
-
-            if (isNaN(val) || val < 0 || val > c.max || !Number.isInteger(val)) {
-                alert(`Παρακαλώ εισάγετε έγκυρη ακέραια βαθμολογία για το κριτήριο "${c.name}" (0-${c.max}).`);
-                return;
-            }
-            
-            let finalVal = val;
-            // Update logic to check specifically for 'E' (Επιχειρηματολογία)
-            if (isProp1 && (c.name.startsWith('E') || c.name.startsWith('Ε'))) {
-                finalVal = val * 2;
-            }
-
-            total += finalVal;
-            criteriaScores[c.name] = val; // Store raw score
-        }
-        
+        const built = buildSpeakerScore(studentId, role, teamId, true);
+        if (!built) return;
         addScore({
             studentId,
             judgeId: currentUser.id,
             roundId: selectedRoundId,
-            scoreValue: total,
-            criteriaScores,
+            scoreValue: built.total,
+            criteriaScores: built.criteriaScores,
             speakerRole: role,
+            comment: isDitoi ? built.comment : undefined,
             timestamp: new Date().toISOString()
         });
-
     } else {
         const val = parseFloat(studentGrades['simple']);
         if (isNaN(val) || val < 0 || val > 10 || !Number.isInteger(val)) {
@@ -331,23 +454,73 @@ export default function JudgeDashboard() {
     alert('Η βαθμολογία καταχωρήθηκε!');
   };
 
-  const calculateCurrentTotal = (studentId) => {
-      const studentGrades = currentGrades[studentId] || {};
-      const existingScore = getExistingScore(studentId);
-      const isProp1 = isFirstProp(studentId);
+  const handleTeamTeamworkChange = (teamId, value) => {
+      setTeamTeamwork(prev => ({ ...prev, [teamId]: value }));
+      const teamwork = roundCriteria.find(c => criterionKind(c.name) === 'teamwork');
+      if (!teamwork) return;
+      const val = parseFloat(value);
+      if (isNaN(val) || val < 1 || val > teamwork.max || !Number.isInteger(val)) return;
+
+      ['1', '2', '3'].forEach(role => {
+          const sid = getStudentAtPosition(teamId, role);
+          if (!sid) return;
+          const existing = getExistingScoreForPosition(sid, role);
+          if (!existing || existing.isFinal === 1 || existing.isFinal === true) return;
+          const built = buildSpeakerScore(sid, role, teamId, false, value);
+          if (built) {
+              addScore({
+                  studentId: sid,
+                  judgeId: currentUser.id,
+                  roundId: selectedRoundId,
+                  scoreValue: built.total,
+                  criteriaScores: built.criteriaScores,
+                  speakerRole: role,
+                  comment: built.comment,
+                  timestamp: new Date().toISOString()
+              });
+              return;
+          }
+          const criteriaScores = { ...(existing.criteriaScores || {}), [teamwork.name]: val };
+          const oldO = parseFloat(existing.criteriaScores?.[teamwork.name]);
+          const scoreValue = (parseFloat(existing.scoreValue) || 0) - (isNaN(oldO) ? 0 : oldO) + val;
+          addScore({
+              studentId: sid,
+              judgeId: currentUser.id,
+              roundId: selectedRoundId,
+              scoreValue,
+              criteriaScores,
+              speakerRole: role,
+              comment: existing.comment || '',
+              timestamp: new Date().toISOString()
+          });
+      });
+  };
+
+  const teamworkDisplayValue = (teamId) => {
+      if (teamTeamwork[teamId] !== undefined) return teamTeamwork[teamId];
+      const teamwork = roundCriteria.find(c => criterionKind(c.name) === 'teamwork');
+      if (!teamwork) return '';
+      for (const role of ['1', '2', '3']) {
+          const sid = getStudentAtPosition(teamId, role);
+          if (!sid) continue;
+          const existing = getExistingScoreForPosition(sid, role);
+          const saved = existing?.criteriaScores?.[teamwork.name];
+          if (saved !== undefined && saved !== null && saved !== '') return saved;
+      }
+      return '';
+  };
+
+  const calculateCurrentTotal = (studentId, teamId, role) => {
+      const isProp1 = teamId && role ? isFirstProp(teamId, role) : false;
+      if (!roundCriteria.length) return 0;
 
       return roundCriteria.reduce((acc, c) => {
-          if (isProp1 && (c.name.startsWith('A') || c.name.startsWith('Α'))) return acc;
+          const kind = criterionKind(c.name);
+          if (!isDitoi && isProp1 && kind === 'rebuttal') return acc;
 
-          let val = parseFloat(studentGrades[c.name]);
-          if (isNaN(val)) {
-              val = parseFloat(existingScore?.criteriaScores?.[c.name] || 0);
-          }
+          let val = readCriterionValue(studentId, role, teamId, c);
           if (isNaN(val)) val = 0;
-
-          if (isProp1 && (c.name.startsWith('E') || c.name.startsWith('Ε'))) {
-              val = val * 2;
-          }
+          if (!isDitoi && isProp1 && kind === 'arg') val = val * 2;
           return acc + val;
       }, 0);
   };
@@ -398,7 +571,8 @@ export default function JudgeDashboard() {
 
         {activeTab === 'grading' && (
           <div className="bg-white dark:bg-gray-800 p-6 rounded shadow-sm transition-colors duration-200">
-            <div className="mb-6">
+            <div className="mb-6 flex flex-col sm:flex-row sm:items-end gap-4">
+              <div className="flex-1">
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Επιλογή Γύρου</label>
               <select 
                 value={selectedRoundId}
@@ -427,6 +601,21 @@ export default function JudgeDashboard() {
                   <option key={r.id} value={r.id}>{r.name} {r.topic ? `- ${r.topic}` : ''}</option>
                 ))}
               </select>
+              </div>
+              {currentMatch && myStudents.length > 0 && myScoresThisRound.length > 0 && !isMySubmissionFinal && (
+                <button
+                  onClick={handleFinalizeAll}
+                  className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded flex items-center gap-2 font-bold border-2 border-amber-500"
+                >
+                  <Lock className="w-5 h-5" />
+                  Οριστική Υποβολή
+                </button>
+              )}
+              {isMySubmissionFinal && (
+                <span className="text-amber-600 dark:text-amber-400 font-bold flex items-center gap-2 px-3 py-2 border border-amber-300 rounded">
+                  <Lock className="w-5 h-5" /> Η βαθμολογία σας έχει υποβληθεί οριστικά
+                </span>
+              )}
             </div>
 
             <div className="space-y-4">
@@ -461,7 +650,7 @@ export default function JudgeDashboard() {
                   return acc;
                 }, {}))
                 .sort((a, b) => {
-                    // Team 1 (Logos/Proposition) first
+                    // Team 1 (Υπεράσπιση) first
                     // In Protreptikoi, order doesn't matter much, maybe alphabetical?
                     if (isProtreptikoiComp) {
                         return (a.students[0]?.name || '').localeCompare(b.students[0]?.name || '');
@@ -474,13 +663,21 @@ export default function JudgeDashboard() {
                     const isTeam1 = group.team?.id === currentMatch.team1Id;
                     const isProtreptic = isProtreptikoiComp || selectedRound?.name?.toLowerCase().includes('προτρεπτικός');
                     const teamName = isProtreptic ? `Ομάδα ${group.team?.id}` : (group.team?.name || 'Άγνωστη Ομάδα');
+                    const sideLabel = isProtreptic ? 'Ομιλητής' : (isDitoi ? (isTeam1 ? 'Λόγος' : 'Αντίλογος') : (isTeam1 ? 'Υπεράσπιση' : 'Αντίκρουση'));
+                    const teamworkCriterion = isDitoi ? roundCriteria.find(c => criterionKind(c.name) === 'teamwork') : null;
+                    const teamworkValue = teamworkCriterion ? teamworkDisplayValue(group.team?.id) : '';
 
-    const teamTotal = group.students.reduce((acc, student) => {
-         // Only count score if student has a role assigned (excludes non-participating members in Ditoi)
-         // For Protreptikoi, role is auto-'1', so they are counted (correct).
-         if (!getDisplayedRole(student.id)) return acc;
-         return acc + calculateCurrentTotal(student.id);
-    }, 0);
+    const isEikonikes = currentCompetition?.type === 'eikonikes';
+    const roleLabels = isEikonikes
+      ? ['1ος δικηγόρος', '1ος μάρτυρας', '2ος μάρτυρας', '3ος μάρτυρας', '2ος δικηγόρος']
+      : ['1ος Ομιλητής', '2ος Ομιλητής', '3ος Ομιλητής', '4ος Ομιλητής', '5ος Ομιλητής'];
+    const maxRoles = isEikonikes ? 5 : 3;
+    const teamTotal = isProtreptic
+      ? group.students.reduce((acc, s) => acc + calculateCurrentTotal(s.id, group.team?.id, '1'), 0)
+      : Array.from({ length: maxRoles }, (_, i) => (i + 1).toString()).reduce((acc, role) => {
+          const sid = getStudentAtPosition(group.team?.id, role);
+          return sid ? acc + calculateCurrentTotal(sid, group.team?.id, role) : acc;
+        }, 0);
 
                     // If Protreptikoi, show student name instead of "Team" header if it's 1vs1 (which it is)
                     const isSingleStudent = group.students.length === 1;
@@ -492,70 +689,100 @@ export default function JudgeDashboard() {
                         <div className="flex flex-col">
                             <span className="text-gray-800 dark:text-gray-200">{displayName}</span>
                             <span className="text-xs font-normal text-gray-500 dark:text-gray-400">
-                                {isProtreptic ? 'Ομιλητής' : (isTeam1 ? 'Λόγος (Proposition)' : 'Αντίλογος (Opposition)')}
+                                {sideLabel}
                             </span>
                             {!isSingleStudent && <span className="text-sm font-bold text-gray-700 dark:text-gray-300 mt-1">Σύνολο Ομάδας: {teamTotal}</span>}
+                            {teamworkCriterion && (
+                              <label className="mt-2 text-xs font-normal text-gray-600 dark:text-gray-300 flex items-center gap-2">
+                                Ομαδικότητα (κοινή)
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max={teamworkCriterion.max}
+                                  step="1"
+                                  disabled={isMySubmissionFinal || isRoundCompleted}
+                                  value={teamworkValue}
+                                  onChange={e => handleTeamTeamworkChange(group.team?.id, e.target.value)}
+                                  className="border p-1 rounded w-16 text-center font-bold dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                                />
+                                <span className="text-gray-400">/{teamworkCriterion.max}</span>
+                                {isCautiousMark(teamworkValue) && <span className="text-amber-600">Με φειδώ</span>}
+                              </label>
+                            )}
                         </div>
-                        {isTeam1 && !isProtreptic && <span className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">Ομάδα 1</span>}
-                        {!isTeam1 && !isProtreptic && <span className="text-xs bg-red-100 text-red-800 px-2 py-1 rounded">Ομάδα 2</span>}
+                        {isTeam1 && !isProtreptic && <span className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">{isDitoi ? 'Λόγος' : 'Ομάδα 1'}</span>}
+                        {!isTeam1 && !isProtreptic && <span className="text-xs bg-red-100 text-red-800 px-2 py-1 rounded">{isDitoi ? 'Αντίλογος' : 'Ομάδα 2'}</span>}
                      </div>
                      <div className="divide-y dark:divide-gray-600">
-                        {group.students.map(student => {
-                          const existingScore = getExistingScore(student.id);
-                          const isProp1 = isFirstProp(student.id);
+                        {(isProtreptic ? group.students.map(s => ({ student: s, role: '1' })) : Array.from({ length: maxRoles }, (_, i) => ({ role: String(i + 1), student: students.find(st => st.id === getStudentAtPosition(group.team?.id, String(i + 1))) }))).map(({ student, role }) => {
+                          const studentId = student?.id;
+                          const existingScore = studentId && role ? getExistingScoreForPosition(studentId, role) : (studentId ? getExistingScore(studentId) : null);
                           return (
-                            <div key={student.id} className="p-4 flex flex-col gap-4 bg-white dark:bg-gray-800 border-b dark:border-gray-700 last:border-0">
+                            <div key={isProtreptic ? studentId : `pos-${group.team?.id}-${role}`} className="p-4 flex flex-col gap-4 bg-white dark:bg-gray-800 border-b dark:border-gray-700 last:border-0">
                               <div className="flex justify-between items-start">
-                                <h3 className="font-bold text-lg dark:text-white">{student.name}</h3>
                                 {isProtreptic ? (
-                                    // Auto-select '1' for role if Protreptikoi
-                                    <input type="hidden" value="1" />
+                                  <h3 className="font-bold text-lg dark:text-white">{student?.name}</h3>
                                 ) : (
-                                <>
-                                <select 
-                                    className="border p-1 rounded text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white disabled:opacity-50 disabled:bg-gray-100 dark:disabled:bg-gray-800"
-                                    value={getDisplayedRole(student.id)}
-                                    onChange={(e) => handleRoleChange(student.id, e.target.value)}
-                                    disabled={!isRoleSetter}
-                                >
-                                    <option value="">Επιλέξτε Θέση...</option>
-                                    <option value="1">1ος Ομιλητής</option>
-                                    <option value="2">2ος Ομιλητής</option>
-                                    <option value="3">3ος Ομιλητής</option>
-                                </select>
-                                {!isRoleSetter && getDisplayedRole(student.id) && <span className="text-xs text-gray-500 ml-2">(Locked by Chair)</span>}
-                                </>
+                                  <>
+                                    <h3 className="font-bold text-lg dark:text-white">{roleLabels[parseInt(role, 10) - 1]}</h3>
+                                    <select
+                                      className="border p-1 rounded text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white disabled:opacity-50 disabled:bg-gray-100 dark:disabled:bg-gray-800"
+                                      value={studentId || ''}
+                                      onChange={(e) => handlePositionStudentChange(group.team?.id, role, e.target.value || null)}
+                                      disabled={!isRoleSetter || isMySubmissionFinal}
+                                    >
+                                      <option value="">Επιλέξτε Μαθητή...</option>
+                                      {group.students.filter(s => {
+                                        if (!isDitoi) return true;
+                                        return !['1', '2', '3'].some(r => r !== role && getStudentAtPosition(group.team?.id, r) === s.id);
+                                      }).map(s => (
+                                        <option key={s.id} value={s.id}>{s.name}</option>
+                                      ))}
+                                    </select>
+                                    {!isRoleSetter && studentId && <span className="text-xs text-gray-500 ml-2">(Locked by Chair)</span>}
+                                  </>
                                 )}
                               </div>
                               
+                              {studentId && (
                               <div className="flex flex-col gap-3">
                                 {roundCriteria.length > 0 ? (
                                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded">
                                         {roundCriteria.map((c, idx) => {
-                                            const isRebuttal = c.name.startsWith('A') || c.name.startsWith('Α');
-                                            const isArg = c.name.startsWith('E') || c.name.startsWith('Ε');
-                                            
-                                            // Determine if this specific student/role combo triggers the rules
-                                            const isStudentFirstProp = isFirstProp(student.id);
-                                            const disabled = isStudentFirstProp && isRebuttal;
-                                            const showDouble = isStudentFirstProp && isArg;
+                                            const kind = criterionKind(c.name);
+                                            if (isDitoi && kind === 'teamwork') return null;
+                                            const isRebuttal = kind === 'rebuttal';
+                                            const isArg = kind === 'arg';
+                                            const isStudentFirstProp = isFirstProp(group.team?.id, role);
+                                            const copiedRebuttal = isDitoi && isStudentFirstProp && isRebuttal;
+                                            const legacyRebuttal = !isDitoi && isStudentFirstProp && isRebuttal;
+                                            const disabled = copiedRebuttal || legacyRebuttal || isMySubmissionFinal;
+                                            const showDouble = !isDitoi && isStudentFirstProp && isArg;
+                                            const argCriterion = roundCriteria.find(item => criterionKind(item.name) === 'arg');
+                                            const typedValue = currentGrades[gradeKey(studentId, role)]?.[c.name] ?? currentGrades[studentId]?.[c.name] ?? (existingScore?.criteriaScores?.[c.name] ?? '');
+                                            const argValue = argCriterion
+                                              ? (currentGrades[gradeKey(studentId, role)]?.[argCriterion.name] ?? currentGrades[studentId]?.[argCriterion.name] ?? (existingScore?.criteriaScores?.[argCriterion.name] ?? ''))
+                                              : '';
+                                            const inputValue = copiedRebuttal ? argValue : (legacyRebuttal ? '' : typedValue);
 
                                             return (
-                                            <div key={idx} className={`flex items-center justify-between gap-2 p-1 rounded ${disabled ? 'opacity-50' : ''} ${showDouble ? 'bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800' : ''}`}>
+                                            <div key={idx} className={`flex items-center justify-between gap-2 p-1 rounded ${legacyRebuttal ? 'opacity-50' : ''} ${copiedRebuttal ? 'bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800' : ''} ${showDouble ? 'bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800' : ''}`}>
                                                 <div className="flex flex-col w-32 truncate">
                                                     <label className="text-sm text-gray-600 dark:text-gray-400" title={c.name}>{c.name}</label>
                                                     {showDouble && <span className="text-[10px] text-yellow-600 font-bold bg-yellow-100 px-1 rounded w-fit">x2 Score</span>}
-                                                    {disabled && <span className="text-[10px] text-gray-400">N/A</span>}
+                                                    {copiedRebuttal && <span className="text-[10px] text-blue-700 font-bold">ίσος με Επιχειρηματολογία</span>}
+                                                    {legacyRebuttal && <span className="text-[10px] text-gray-400">N/A</span>}
+                                                    {isDitoi && isCautiousMark(inputValue) && <span className="text-[10px] text-amber-600">Με φειδώ</span>}
                                                 </div>
                                                 <div className="flex items-center gap-1">
                                                     <input
                                                         type="number"
-                                                        min="0"
+                                                        min={isDitoi ? 1 : 0}
                                                         max={c.max}
                                                         step="1"
                                                         disabled={disabled}
-                                                        value={disabled ? '' : (currentGrades[student.id]?.[c.name] ?? (existingScore?.criteriaScores?.[c.name] ?? ''))}
-                                                        onChange={e => handleCriterionChange(student.id, c.name, e.target.value)}
+                                                        value={inputValue}
+                                                        onChange={e => handleCriterionChange(studentId, role, c.name, e.target.value)}
                                                         className="border p-1 rounded w-16 text-center dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                                                     />
                                                     <span className="text-xs text-gray-400">/{c.max}</span>
@@ -571,18 +798,32 @@ export default function JudgeDashboard() {
                                         min="0" 
                                         max="10"
                                         step="1"
-                                        value={currentGrades[student.id]?.['simple'] ?? (existingScore?.scoreValue ?? '')}
-                                        onChange={e => handleCriterionChange(student.id, 'simple', e.target.value)}
+                                        disabled={isMySubmissionFinal}
+                                        value={currentGrades[gradeKey(studentId, role)]?.['simple'] ?? currentGrades[studentId]?.['simple'] ?? (existingScore?.scoreValue ?? '')}
+                                        onChange={e => handleCriterionChange(studentId, role, 'simple', e.target.value)}
                                         className="border p-2 rounded w-24 text-center dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                                       />
                                     </div>
                                 )}
                                 
+                                {isDitoi && (
+                                  <label className="flex flex-col gap-1 text-xs text-gray-500 dark:text-gray-400">
+                                    Σχόλιο
+                                    <textarea
+                                      rows={2}
+                                      disabled={isMySubmissionFinal || isRoundCompleted}
+                                      value={speakerComments[gradeKey(studentId, role)] ?? existingScore?.comment ?? ''}
+                                      onChange={e => setSpeakerComments(prev => ({ ...prev, [gradeKey(studentId, role)]: e.target.value }))}
+                                      className="border p-2 rounded text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                                      placeholder="Τεκμηρίωση βαθμολογίας"
+                                    />
+                                  </label>
+                                )}
                                 <div className="flex justify-between items-center mt-2 border-t pt-2 dark:border-gray-700">
-                                    <span className="font-bold dark:text-white">Σύνολο: {roundCriteria.length > 0 ? calculateCurrentTotal(student.id) : (currentGrades[student.id]?.['simple'] || existingScore?.scoreValue || 0)}</span>
-                                    {!isRoundCompleted && (
+                                    <span className="font-bold dark:text-white">Σύνολο: {roundCriteria.length > 0 ? calculateCurrentTotal(studentId, group.team?.id, role) : (currentGrades[gradeKey(studentId, role)]?.['simple'] ?? currentGrades[studentId]?.['simple'] ?? existingScore?.scoreValue ?? 0)}</span>
+                                    {!isRoundCompleted && !isMySubmissionFinal && (
                                     <button 
-                                      onClick={() => submitGrade(student.id)}
+                                      onClick={() => submitGrade(studentId, role)}
                                       className="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700 flex items-center gap-2 dark:bg-green-700 dark:hover:bg-green-600"
                                     >
                                       <Save className="w-4 h-4" />
@@ -590,8 +831,10 @@ export default function JudgeDashboard() {
                                     </button>
                                     )}
                                     {isRoundCompleted && <span className="text-sm text-red-500 font-bold border border-red-200 bg-red-50 px-2 py-1 rounded">Locked</span>}
+                                    {isMySubmissionFinal && !isRoundCompleted && <span className="text-sm text-amber-600 font-bold border border-amber-200 bg-amber-50 dark:bg-amber-900/30 px-2 py-1 rounded flex items-center gap-1"><Lock className="w-4 h-4" /> Οριστική</span>}
                                 </div>
                               </div>
+                              )}
                             </div>
                           );
                         })}

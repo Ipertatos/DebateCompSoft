@@ -9,11 +9,17 @@ const shuffle = (array) => {
 };
 
 // Helper to find suitable judges (up to 3)
-const findJudges = (allJudges, usedJudgeIds, team1, team2) => {
-    // Filter judges who are not yet used in this round
+const findJudges = (allJudges, usedJudgeIds, team1, team2, skipSchoolConflicts = false) => {
     const available = allJudges.filter(j => !usedJudgeIds.has(j.id));
+    if (skipSchoolConflicts) {
+        const chairmen = available.filter(j => j.isChairman === 1 || j.isChairman === true);
+        const others = available.filter(j => !(j.isChairman === 1 || j.isChairman === true));
+        shuffle(chairmen);
+        shuffle(others);
+        const selected = chairmen[0] || others[0];
+        return selected ? [selected] : [];
+    }
     
-    // Filter out conflicts
     const candidates = available.filter(j => {
         // Check ID match (same competition) OR Name match (shared competition)
         // Normalize names: remove extra spaces, case insensitive
@@ -85,8 +91,8 @@ const areSameSchool = (t1, t2) => {
     return false;
 };
 
-// Global allocator to fill extra judge slots (2nd and 3rd)
-const fillExtraJudgeSlots = (matches, allJudges, usedJudgeIds, teams) => {
+// Global allocator to fill extra judge slots (2nd, 3rd, and 4th for eikonikes)
+const fillExtraJudgeSlots = (matches, allJudges, usedJudgeIds, teams, skipSchoolConflicts = false, isEikonikes = false) => {
     // Identify matches that have 1 judge and need more (panel of 3)
     // We only add judges if we can reach 3 (or maybe 2 if user insists on "as many as possible", but 3 is standard).
     // User said "fill as many positions as you can".
@@ -103,6 +109,7 @@ const fillExtraJudgeSlots = (matches, allJudges, usedJudgeIds, teams) => {
     const normalize = (str) => str ? str.trim().toLowerCase() : '';
 
     const checkConflict = (team, judge) => {
+        if (skipSchoolConflicts) return false;
         if (!team) return false;
         if (team.schoolId && judge.schoolId && team.schoolId === judge.schoolId) return true;
         if (team.schoolName && judge.schoolName && normalize(team.schoolName) === normalize(judge.schoolName)) return true;
@@ -154,6 +161,30 @@ const fillExtraJudgeSlots = (matches, allJudges, usedJudgeIds, teams) => {
                  match.judgeId3 = pick.id;
                  usedJudgeIds.add(pick.id);
              }
+        }
+    }
+
+    // Pass for judge 4 (eikonikes only)
+    if (isEikonikes) {
+        for (const match of shuffledMatches) {
+            if (!match.team1Id && !match.team2Id) continue;
+            if (!match.judgeId || !match.judgeId2 || !match.judgeId3) continue;
+
+            if (!match.judgeId4) {
+                 const t1 = teams.find(t => t.id === match.team1Id);
+                 const t2 = teams.find(t => t.id === match.team2Id);
+                 
+                 const available = allJudges.filter(j => !usedJudgeIds.has(j.id));
+                 const candidates = available.filter(j => {
+                    return !checkConflict(t1, j) && !checkConflict(t2, j);
+                 });
+                 
+                 if (candidates.length > 0) {
+                     const pick = candidates[Math.floor(Math.random() * candidates.length)];
+                     match.judgeId4 = pick.id;
+                     usedJudgeIds.add(pick.id);
+                 }
+            }
         }
     }
 };
@@ -257,6 +288,7 @@ export const generateProtreptikoiPairings = (teams, judges, classes) => {
                 judgeId: roomJudges[0] ? roomJudges[0].id : null,
                 judgeId2: roomJudges[1] ? roomJudges[1].id : null,
                 judgeId3: roomJudges[2] ? roomJudges[2].id : null,
+                judgeId4: null,
                 classId: roomId
             });
         }
@@ -265,7 +297,7 @@ export const generateProtreptikoiPairings = (teams, judges, classes) => {
     return matches;
 };
 
-export const generateRound1Pairings = (teams, judges, classes, autoAssignJudges = true, isProtreptikoi = false) => {
+export const generateRound1Pairings = (teams, judges, classes, autoAssignJudges = true, isProtreptikoi = false, isEikonikes = false) => {
   if (isProtreptikoi) {
       return generateProtreptikoiPairings(teams, judges, classes);
   }
@@ -330,6 +362,7 @@ export const generateRound1Pairings = (teams, judges, classes, autoAssignJudges 
                   judgeId: assignedJudges[0] ? assignedJudges[0].id : null,
                   judgeId2: null,
                   judgeId3: null,
+                  judgeId4: null,
                   classId: getRoom()
               });
           } else {
@@ -340,6 +373,7 @@ export const generateRound1Pairings = (teams, judges, classes, autoAssignJudges 
                   judgeId: null,
                   judgeId2: null,
                   judgeId3: null,
+                  judgeId4: null,
                   classId: null
               });
           }
@@ -351,17 +385,17 @@ export const generateRound1Pairings = (teams, judges, classes, autoAssignJudges 
   if (otherTeams.length > 0) pairGroup(otherTeams);
 
   if (autoAssignJudges) {
-      fillExtraJudgeSlots(matches, judges, usedJudgeIds, teams);
+      fillExtraJudgeSlots(matches, judges, usedJudgeIds, teams, false, isEikonikes);
   }
 
   return matches;
 };
 
-export const generateRound2Pairings = (standings, judges, classes) => {
-    return generateRankedPairings(standings, judges, classes, 'r2');
+export const generateRound2Pairings = (standings, judges, classes, isEikonikes = false) => {
+    return generateRankedPairings(standings, judges, classes, 'r2', isEikonikes);
 };
 
-export const generateRound3Pairings = (standings, judges, classes) => {
+export const generateRound3Pairings = (standings, judges, classes, isEikonikes = false) => {
     const juniorStandings = standings.filter(s => s.category === 'junior');
     const seniorStandings = standings.filter(s => s.category === 'senior');
     const otherStandings = standings.filter(s => s.category !== 'junior' && s.category !== 'senior');
@@ -369,10 +403,8 @@ export const generateRound3Pairings = (standings, judges, classes) => {
     const matches = [];
     const usedJudgeIds = new Set();
     const usedClassIds = new Set();
-    
-    // Need access to teams list for conflict checking in fillExtraJudgeSlots
-    // We can reconstruct a minimal teams list from standings
-    const teams = standings.map(s => ({ id: s.teamId, schoolId: s.schoolId }));
+    const skipConflicts = isEikonikes;
+    const teams = standings.map(s => ({ id: s.teamId || s.id, schoolId: s.schoolId, schoolName: s.schoolName }));
 
     const getRoom = () => {
         const available = classes.filter(c => !usedClassIds.has(c.id));
@@ -392,10 +424,10 @@ export const generateRound3Pairings = (standings, judges, classes) => {
             let i = 0;
             let j = list.length - 1;
             while (i < j) {
-                const t1 = { id: list[i].teamId, schoolId: list[i].schoolId };
-                const t2 = { id: list[j].teamId, schoolId: list[j].schoolId };
+                const t1 = { id: list[i].teamId || list[i].id, schoolId: list[i].schoolId, schoolName: list[i].schoolName };
+                const t2 = { id: list[j].teamId || list[j].id, schoolId: list[j].schoolId, schoolName: list[j].schoolName };
                 
-                let assignedJudges = findJudges(judges, usedJudgeIds, t1, t2);
+                let assignedJudges = findJudges(judges, usedJudgeIds, t1, t2, skipConflicts);
                 assignedJudges.forEach(j => usedJudgeIds.add(j.id));
 
                 matches.push({
@@ -405,6 +437,7 @@ export const generateRound3Pairings = (standings, judges, classes) => {
                     judgeId: assignedJudges[0] ? assignedJudges[0].id : null,
                     judgeId2: null,
                     judgeId3: null,
+                    judgeId4: null,
                     classId: getRoom()
                 });
                 i++;
@@ -413,11 +446,12 @@ export const generateRound3Pairings = (standings, judges, classes) => {
             if (i === j) {
                 matches.push({
                     id: `r3_${label}_bye_${Math.random().toString(36).substr(2, 5)}`,
-                    team1Id: list[i].teamId,
+                    team1Id: list[i].teamId || list[i].id,
                     team2Id: null,
                     judgeId: null,
                     judgeId2: null,
                     judgeId3: null,
+                    judgeId4: null,
                     classId: null
                 });
             }
@@ -432,13 +466,13 @@ export const generateRound3Pairings = (standings, judges, classes) => {
     if (seniorStandings.length > 0) pairCategory(seniorStandings);
     if (otherStandings.length > 0) pairCategory(otherStandings);
 
-    fillExtraJudgeSlots(matches, judges, usedJudgeIds, teams);
+    fillExtraJudgeSlots(matches, judges, usedJudgeIds, teams, skipConflicts, isEikonikes);
 
     return matches;
 };
 
 // Generic ranking pairing (Round 2)
-const generateRankedPairings = (standings, judges, classes, roundPrefix) => {
+const generateRankedPairings = (standings, judges, classes, roundPrefix, isEikonikes = false) => {
     const juniorStandings = standings.filter(s => s.category === 'junior');
     const seniorStandings = standings.filter(s => s.category === 'senior');
     const otherStandings = standings.filter(s => s.category !== 'junior' && s.category !== 'senior');
@@ -446,8 +480,9 @@ const generateRankedPairings = (standings, judges, classes, roundPrefix) => {
     const matches = [];
     const usedJudgeIds = new Set();
     const usedClassIds = new Set();
+    const skipConflicts = isEikonikes;
     
-    const teams = standings.map(s => ({ id: s.teamId, schoolId: s.schoolId }));
+    const teams = standings.map(s => ({ id: s.teamId || s.id, schoolId: s.schoolId, schoolName: s.schoolName }));
 
     const getRoom = () => {
         const available = classes.filter(c => !usedClassIds.has(c.id));
@@ -459,8 +494,13 @@ const generateRankedPairings = (standings, judges, classes, roundPrefix) => {
     };
 
     const pairCategory = (categoryStandings) => {
-        const winners = categoryStandings.filter(s => s.wins > 0).sort((a, b) => b.points - a.points);
-        const losers = categoryStandings.filter(s => s.wins === 0).sort((a, b) => b.points - a.points);
+        let winners = categoryStandings.filter(s => s.wins > 0).sort((a, b) => b.points - a.points);
+        let losers = categoryStandings.filter(s => s.wins === 0).sort((a, b) => b.points - a.points);
+        // Eikonikes: first loser joins winners group only when there's an odd count (to avoid byes)
+        if (isEikonikes && losers.length > 0 && (winners.length % 2 === 1 || losers.length % 2 === 1)) {
+            winners = [...winners, losers[0]];
+            losers = losers.slice(1);
+        }
 
         const pairList = (list, groupName) => {
             let i = 0;
@@ -479,7 +519,7 @@ const generateRankedPairings = (standings, judges, classes, roundPrefix) => {
                     if (!t2.id && item2.id) t2.id = item2.id;
                 }
 
-                let assignedJudges = findJudges(judges, usedJudgeIds, t1, t2);
+                let assignedJudges = findJudges(judges, usedJudgeIds, t1, t2, skipConflicts);
                 assignedJudges.forEach(j => usedJudgeIds.add(j.id));
 
                 matches.push({
@@ -489,6 +529,7 @@ const generateRankedPairings = (standings, judges, classes, roundPrefix) => {
                     judgeId: assignedJudges[0] ? assignedJudges[0].id : null,
                     judgeId2: null,
                     judgeId3: null,
+                    judgeId4: null,
                     classId: getRoom()
                 });
                 i++;
@@ -505,6 +546,7 @@ const generateRankedPairings = (standings, judges, classes, roundPrefix) => {
                     judgeId: null,
                     judgeId2: null,
                     judgeId3: null,
+                    judgeId4: null,
                     classId: null
                 });
             }
@@ -518,7 +560,7 @@ const generateRankedPairings = (standings, judges, classes, roundPrefix) => {
     if (seniorStandings.length > 0) pairCategory(seniorStandings);
     if (otherStandings.length > 0) pairCategory(otherStandings);
 
-    fillExtraJudgeSlots(matches, judges, usedJudgeIds, teams);
+    fillExtraJudgeSlots(matches, judges, usedJudgeIds, teams, skipConflicts, isEikonikes);
 
     return matches;
 };

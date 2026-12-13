@@ -24,8 +24,9 @@ function toPgPlaceholders(sql, params = []) {
 // Quote camelCase columns for PostgreSQL
 function quoteCamelColumns(sql) {
   const cols = ['competitionId', 'schoolId', 'teamId', 'classId', 'assignedClassId',
-    'judgeId2', 'judgeId3', 'judgeId', 'team1Id', 'team2Id', 'roundId', 'studentId',
-    'senderId', 'receiverId', 'scoreValue', 'criteriaScores', 'speakerRole', 'isChairman'];
+    'judgeId2', 'judgeId3', 'judgeId4', 'judgeId', 'team1Id', 'team2Id', 'roundId', 'studentId',
+    'senderId', 'receiverId', 'scoreValue', 'criteriaScores', 'speakerRole', 'isChairman',
+    'winnerTeamId', 'isDraw', 'isFinal'];
   let s = sql;
   for (const col of cols) {
     const re = new RegExp(`\\b${col.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g');
@@ -83,59 +84,59 @@ app.post('/api/competitions', async (req, res) => {
 });
 
 app.delete('/api/competitions/:id', async (req, res) => {
+    let client;
     try {
         const compId = req.params.id;
-        
-        // 1. Get the competition details to find its TYPE (e.g., 'ditoi', 'protreptikoi')
-        const comp = await query('SELECT * FROM competitions WHERE id = ?', [compId]);
-        if (!comp || comp.length === 0) {
+        client = await db.connect();
+
+        const compResult = await client.query('SELECT * FROM competitions WHERE id = $1', [compId]);
+        if (compResult.rows.length === 0) {
             return res.status(404).json({ error: 'Competition not found' });
         }
-        const compType = comp[0].type;
+        const compType = compResult.rows[0].type;
 
-        // 2. Check if there are OTHER competitions of the SAME TYPE
-        const otherComps = await query('SELECT * FROM competitions WHERE type = ? AND id != ?', [compType, compId]);
-        const hasSharedResources = otherComps.length > 0;
+        const otherResult = await client.query('SELECT id FROM competitions WHERE type = $1 AND id != $2', [compType, compId]);
+        const hasSharedResources = otherResult.rows.length > 0;
 
-        // 3. Delete Competition-Specific Data (Always safe to delete)
-        await run('DELETE FROM teams WHERE competitionId = ?', [compId]);
-        await run('DELETE FROM students WHERE competitionId = ?', [compId]);
-        await run('DELETE FROM classes WHERE competitionId = ?', [compId]);
-        await run('DELETE FROM rounds WHERE competitionId = ?', [compId]);
-        await run('DELETE FROM scores WHERE competitionId = ?', [compId]);
-        await run('DELETE FROM matches WHERE competitionId = ?', [compId]);
-        await run('DELETE FROM messages WHERE competitionId = ?', [compId]);
+        const exec = async (sql, params = []) => {
+            const quoted = quoteCamelColumns(sql);
+            const [pgSql, pgParams] = toPgPlaceholders(quoted, params);
+            await client.query(pgSql, pgParams);
+        };
 
-        // 4. Handle Shared Resources (Judges & Schools)
+        await client.query('BEGIN');
+        // Scores and matches point at students, teams, rounds, judges, and classes.
+        await exec('DELETE FROM scores WHERE competitionId = ? OR studentId IN (SELECT id FROM students WHERE competitionId = ?) OR roundId IN (SELECT id FROM rounds WHERE competitionId = ?)', [compId, compId, compId]);
+        await exec('DELETE FROM matches WHERE competitionId = ? OR roundId IN (SELECT id FROM rounds WHERE competitionId = ?) OR team1Id IN (SELECT id FROM teams WHERE competitionId = ?) OR team2Id IN (SELECT id FROM teams WHERE competitionId = ?)', [compId, compId, compId, compId]);
+        await exec('DELETE FROM messages WHERE competitionId = ?', [compId]);
+        await exec('DELETE FROM students WHERE competitionId = ? OR teamId IN (SELECT id FROM teams WHERE competitionId = ?)', [compId, compId]);
+        await exec('DELETE FROM teams WHERE competitionId = ?', [compId]);
+        await exec('DELETE FROM rounds WHERE competitionId = ?', [compId]);
+
         if (hasSharedResources) {
-            // Only delete judges/schools LINKED explicitly to THIS competition 
-            // AND NOT used by others? 
-            // Actually, in the current model:
-            // Judges have a 'competitionId' field.
-            // But we said we "share" judges by fetching all judges of same TYPE.
-            // So a judge created in Comp A (competitionId=A) is visible in Comp B.
-            // If we delete Comp A, we delete the judge... which removes them from Comp B too!
-            
-            // To fix this properly, we should ideally decouple judges from competitions or change ownership.
-            // BUT for now, the request is: "if they do dont delete them".
-            
-            // So: If there are other competitions of the same type, we DO NOT delete the judges/schools 
-            // that are technically "owned" by this competition ID, because they are effectively shared.
-            // We only delete the competition record itself and the strictly local data (teams, rounds, etc.).
-            
-            // We do NOT delete from 'judges' or 'schools' where competitionId = compId
+            // Judges and schools stay, because other competitions of this type still use them.
+            // Classes of this competition can go once no kept judge still points at them.
             console.log(`Preserving shared resources (judges/schools) for competition ${compId} because other '${compType}' competitions exist.`);
+            await exec('UPDATE judges SET assignedClassId = NULL WHERE assignedClassId IN (SELECT id FROM classes WHERE competitionId = ?)', [compId]);
+            await exec('DELETE FROM classes WHERE competitionId = ?', [compId]);
         } else {
-            // No other competitions of this type exist. Safe to clean up everything.
-            await run('DELETE FROM judges WHERE competitionId = ?', [compId]);
-            await run('DELETE FROM schools WHERE competitionId = ?', [compId]);
+            await exec('DELETE FROM judges WHERE competitionId = ?', [compId]);
+            await exec('DELETE FROM classes WHERE competitionId = ?', [compId]);
+            await exec('DELETE FROM schools WHERE competitionId = ?', [compId]);
         }
 
-        // 5. Finally, delete the competition record
-        await run('DELETE FROM competitions WHERE id = ?', [compId]);
-        
+        await exec('DELETE FROM competitions WHERE id = ?', [compId]);
+        await client.query('COMMIT');
+
         res.json({ message: 'Deleted', sharedPreserved: hasSharedResources });
-    } catch (err) { res.status(500).json({ error: err.message }); }
+    } catch (err) {
+        if (client) {
+            try { await client.query('ROLLBACK'); } catch (_) { /* nothing to roll back */ }
+        }
+        if (!res.headersSent) res.status(500).json({ error: err.message });
+    } finally {
+        if (client) client.release();
+    }
 });
 
 
@@ -276,7 +277,8 @@ app.put('/api/students/:id', async (req, res) => {
         const sql = `UPDATE students SET ${fields.join(', ')} WHERE id = ?`;
         
         await run(sql, params);
-        res.json({ id, message: 'Updated' });
+        const updated = await query('SELECT * FROM students WHERE id = ?', [id]);
+        res.json(updated && updated.length > 0 ? updated[0] : { id, name, teamId, message: 'Updated' });
     } catch (err) {
         console.error(err);
         res.status(500).json({ error: err.message });
@@ -322,7 +324,7 @@ app.get('/api/judges/busy', async (req, res) => {
     try {
         // Find judges assigned to incomplete rounds in any competition of the same type
         const sql = `
-            SELECT m.judgeId, m.judgeId2, m.judgeId3
+            SELECT m.judgeId, m.judgeId2, m.judgeId3, m.judgeId4
             FROM matches m
             JOIN rounds r ON m.roundId = r.id
             JOIN competitions cMatch ON m.competitionId = cMatch.id
@@ -337,6 +339,7 @@ app.get('/api/judges/busy', async (req, res) => {
             if (row.judgeId) busyIds.add(row.judgeId);
             if (row.judgeId2) busyIds.add(row.judgeId2);
             if (row.judgeId3) busyIds.add(row.judgeId3);
+            if (row.judgeId4) busyIds.add(row.judgeId4);
         });
         
         res.json(Array.from(busyIds));
@@ -474,7 +477,7 @@ app.get('/api/scores', async (req, res) => {
 });
 
 app.post('/api/scores', async (req, res) => {
-  const { studentId, judgeId, roundId, scoreValue, criteriaScores, speakerRole, timestamp, competitionId } = req.body;
+  const { studentId, judgeId, roundId, scoreValue, criteriaScores, speakerRole, timestamp, competitionId, comment } = req.body;
   if (!studentId || !judgeId || !roundId) return res.status(400).json({ error: 'Missing required fields' });
 
   try {
@@ -486,15 +489,24 @@ app.post('/api/scores', async (req, res) => {
 
     const criteriaJson = typeof criteriaScores === 'object' ? JSON.stringify(criteriaScores) : criteriaScores;
 
-    // Check if exists
-    const existing = await query('SELECT * FROM scores WHERE studentId = ? AND judgeId = ? AND roundId = ?', [studentId, judgeId, roundId]);
+    // Check if exists - same student can have different scores per speakerRole (position)
+    const existing = await query('SELECT * FROM scores WHERE studentId = ? AND judgeId = ? AND roundId = ? AND speakerRole = ?', [studentId, judgeId, roundId, speakerRole || '']);
     if (existing.length > 0) {
-      await run('UPDATE scores SET scoreValue = ?, criteriaScores = ?, speakerRole = ?, timestamp = ? WHERE id = ?', [scoreValue, criteriaJson, speakerRole, timestamp, existing[0].id]);
-      res.json({ ...existing[0], scoreValue, criteriaScores, speakerRole, timestamp });
+      if (existing[0].isFinal === 1 || existing[0].isFinal === true) {
+        return res.status(403).json({ error: 'Score is finalized. Cannot be updated.' });
+      }
+      if (comment !== undefined) {
+        await run('UPDATE scores SET scoreValue = ?, criteriaScores = ?, speakerRole = ?, timestamp = ?, comment = ? WHERE id = ?', [scoreValue, criteriaJson, speakerRole, timestamp, comment ?? null, existing[0].id]);
+      } else {
+        await run('UPDATE scores SET scoreValue = ?, criteriaScores = ?, speakerRole = ?, timestamp = ? WHERE id = ?', [scoreValue, criteriaJson, speakerRole, timestamp, existing[0].id]);
+      }
+      const updated = await query('SELECT * FROM scores WHERE id = ?', [existing[0].id]);
+      res.json(updated && updated.length > 0 ? updated[0] : { ...existing[0], scoreValue, criteriaScores, speakerRole, timestamp, comment });
     } else {
-      await run('INSERT INTO scores (studentId, judgeId, roundId, scoreValue, criteriaScores, speakerRole, timestamp, competitionId) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', 
-        [studentId, judgeId, roundId, scoreValue, criteriaJson, speakerRole, timestamp, competitionId]);
-      res.json({ studentId, judgeId, roundId, scoreValue, criteriaScores, speakerRole, timestamp, competitionId });
+      await run('INSERT INTO scores (studentId, judgeId, roundId, scoreValue, criteriaScores, speakerRole, timestamp, competitionId, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', 
+        [studentId, judgeId, roundId, scoreValue, criteriaJson, speakerRole, timestamp, competitionId, comment ?? null]);
+      const inserted = await query('SELECT * FROM scores WHERE studentId = ? AND judgeId = ? AND roundId = ? AND speakerRole = ?', [studentId, judgeId, roundId, speakerRole || '']);
+      res.json(inserted && inserted.length > 0 ? inserted[0] : { studentId, judgeId, roundId, scoreValue, criteriaScores, speakerRole, timestamp, competitionId, comment });
     }
   } catch (err) { 
     console.error(err);
@@ -523,14 +535,31 @@ app.delete('/api/scores', async (req, res) => {
   }
 });
 
+app.put('/api/scores/:id/finalize', async (req, res) => {
+  try {
+    const score = await query('SELECT * FROM scores WHERE id = ?', [req.params.id]);
+    if (!score || score.length === 0) return res.status(404).json({ error: 'Score not found' });
+    if (score[0].isFinal === 1 || score[0].isFinal === true) {
+      return res.status(400).json({ error: 'Score already finalized' });
+    }
+    await run('UPDATE scores SET isFinal = 1 WHERE id = ?', [req.params.id]);
+    res.json({ ...score[0], isFinal: 1 });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.put('/api/scores/:id', async (req, res) => {
   const { scoreValue, criteriaScores } = req.body;
   try {
-    // Fetch score to get roundId
-    const score = await query('SELECT roundId FROM scores WHERE id = ?', [req.params.id]);
+    const score = await query('SELECT roundId, isFinal FROM scores WHERE id = ?', [req.params.id]);
+    if (!score || score.length === 0) return res.status(404).json({ error: 'Score not found' });
+    if (score[0].isFinal === 1 || score[0].isFinal === true) {
+      return res.status(403).json({ error: 'Score is finalized. Cannot be updated.' });
+    }
     if (score && score.length > 0) {
         const roundId = score[0].roundId;
-        // Check if round is completed
         const round = await query('SELECT completed FROM rounds WHERE id = ?', [roundId]);
         if (round && round.length > 0 && (round[0].completed === 1 || round[0].completed === true)) {
             return res.status(403).json({ error: 'Round is completed. Scores cannot be updated.' });
@@ -573,6 +602,24 @@ app.get('/api/matches', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+app.put('/api/matches/:id', async (req, res) => {
+  const { winnerTeamId, isDraw } = req.body;
+  try {
+    const updates = [];
+    const params = [];
+    if (winnerTeamId !== undefined) { updates.push('winnerTeamId = ?'); params.push(winnerTeamId || null); }
+    if (isDraw !== undefined) { updates.push('isDraw = ?'); params.push(isDraw ? 1 : 0); }
+    if (updates.length === 0) return res.status(400).json({ error: 'No fields to update' });
+    params.push(req.params.id);
+    await run(`UPDATE matches SET ${updates.join(', ')} WHERE id = ?`, params);
+    const row = await query('SELECT * FROM matches WHERE id = ?', [req.params.id]);
+    res.json(row && row.length > 0 ? row[0] : { id: req.params.id });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/matches', async (req, res) => {
   const { matches, roundId, competitionId, category } = req.body;
   if (roundId && Array.isArray(matches)) {
@@ -597,8 +644,12 @@ app.post('/api/matches', async (req, res) => {
       }
 
       for (const m of matches) {
-        await run('INSERT INTO matches (id, roundId, team1Id, team2Id, judgeId, judgeId2, judgeId3, classId, competitionId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', 
-          [m.id, roundId, m.team1Id, m.team2Id, m.judgeId, m.judgeId2, m.judgeId3, m.classId, competitionId]);
+        const judgeId = m.judgeId && String(m.judgeId).trim() ? m.judgeId : null;
+        const judgeId2 = m.judgeId2 && String(m.judgeId2).trim() ? m.judgeId2 : null;
+        const judgeId3 = m.judgeId3 && String(m.judgeId3).trim() ? m.judgeId3 : null;
+        const judgeId4 = m.judgeId4 && String(m.judgeId4).trim() ? m.judgeId4 : null;
+        await run('INSERT INTO matches (id, roundId, team1Id, team2Id, judgeId, judgeId2, judgeId3, judgeId4, classId, competitionId, winnerTeamId, isDraw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', 
+          [m.id, roundId, m.team1Id, m.team2Id, judgeId, judgeId2, judgeId3, judgeId4, m.classId, competitionId, m.winnerTeamId || null, m.isDraw ? 1 : 0]);
       }
       res.json({ message: 'Saved' });
     } catch (err) { 

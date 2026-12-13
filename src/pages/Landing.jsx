@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useData } from '../context/DataContext';
 import { User, Gavel, Moon, Sun, Plus, Trash2, ArrowLeft } from 'lucide-react';
+import { Link } from 'react-router-dom';
 
 export default function Landing() {
   const navigate = useNavigate();
@@ -20,7 +21,7 @@ export default function Landing() {
   const [isCreating, setIsCreating] = useState(false);
   const [newCompName, setNewCompName] = useState('');
   const [newCompLevel, setNewCompLevel] = useState('gymnasio');
-  const [newCompType, setNewCompType] = useState('ditoi');
+  const [newCompType, setNewCompType] = useState('eikonikes');
   const [createCompPassword, setCreateCompPassword] = useState('');
   const [createCompError, setCreateCompError] = useState('');
 
@@ -58,14 +59,21 @@ export default function Landing() {
       const comp = await addCompetition(newCompName, new Date().toISOString(), newCompLevel, newCompType);
       setNewCompName('');
       setNewCompLevel('gymnasio');
-      setNewCompType('ditoi');
+      setNewCompType('eikonikes');
       setCreateCompPassword('');
       setIsCreating(false);
   };
 
   return (
     <div className="min-h-screen bg-gray-100 dark:bg-gray-900 flex items-center justify-center p-4 transition-colors duration-200">
-      <div className="absolute top-4 right-4">
+      <div className="absolute top-4 right-4 flex items-center gap-2">
+        <Link 
+          to="/test" 
+          className="text-xs text-gray-500 hover:text-blue-600 dark:hover:text-blue-400 underline"
+          title="Δοκιμή λογικής"
+        >
+          🧪 Test
+        </Link>
         <button 
           onClick={toggleDarkMode} 
           className="p-2 rounded-full bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors"
@@ -114,6 +122,7 @@ export default function Landing() {
                                 onChange={e => setNewCompType(e.target.value)}
                                 className="flex-1 border p-2 rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                              >
+                                 <option value="eikonikes">Εικονικές (Διακριτές Ομάδες)</option>
                                  <option value="ditoi">Διττοί Λόγοι</option>
                                  <option value="protreptikoi">Προτρεπτικός</option>
                              </select>

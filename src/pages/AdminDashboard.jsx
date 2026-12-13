@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { useData } from '../context/DataContext';
-import { LogOut, School, Users, Gavel, MessageSquare, FileText, Award, Moon, Sun, Flag, Trophy, Shuffle, LayoutGrid, FileDown, Trash2, Edit2, Check, X, BarChart, Plus, Upload, AlertCircle, Lock, Unlock } from 'lucide-react';
+import { LogOut, School, Users, Gavel, MessageSquare, FileText, Award, Moon, Sun, Flag, Trophy, Shuffle, LayoutGrid, FileDown, Trash2, Edit2, Check, X, BarChart, Plus, Upload, AlertCircle, Lock, Unlock, Bell } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { exportJudgesToExcel, exportScoresToExcel, exportStandingsToExcel } from '../lib/excelExport';
+import { parseCsvLine } from '../lib/csvParser';
+import { ditoiCriteria } from '../lib/mockData';
 
 import html2canvas from 'html2canvas';
 
@@ -36,15 +38,23 @@ export default function AdminDashboard() {
     messages, sendMessage,
     logout,
     darkMode, toggleDarkMode,
-    matches, generatePairings, savePairings,
+    matches, generatePairings, savePairings, updateMatch, getTeamScoreForRound, getSpeakerScoreForRound,
     removeCompetition,
     fetchData, currentCompetition, updateRoundStatus
   } = useData();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('schools');
+  const isEikonikes = currentCompetition?.type === 'eikonikes';
+  const isDitoi = currentCompetition?.type === 'ditoi';
+
+  // When eikonikes, schools tab is hidden - switch to teams
+  React.useEffect(() => {
+    if (isEikonikes && activeTab === 'schools') setActiveTab('teams');
+  }, [isEikonikes, activeTab]);
 
   const [editingStudentId, setEditingStudentId] = useState(null);
   const [editedStudentTeamId, setEditedStudentTeamId] = useState('');
+  const [editedStudentName, setEditedStudentName] = useState('');
 
   const handleDeleteCompetition = () => {
       const password = prompt('Εισάγετε κωδικό διαχειριστή για διαγραφή του διαγωνισμού:');
@@ -60,6 +70,9 @@ export default function AdminDashboard() {
 
   const [editingScoreId, setEditingScoreId] = useState(null);
     const [editingScoreValue, setEditingScoreValue] = useState('');
+
+    const [selectedRoundForScores, setSelectedRoundForScores] = useState(rounds[0]?.id || 'all'); // Scores tab: filter by round; 'all' = show all
+    const [selectedRoundForResultsView, setSelectedRoundForResultsView] = useState(rounds[0]?.id || 'all'); // Results tab: per-round or all
 
     const [unreadMessages, setUnreadMessages] = useState([]);
     const [roundCompletionStatus, setRoundCompletionStatus] = useState(false);
@@ -105,6 +118,23 @@ export default function AdminDashboard() {
 
     }, [messages, scores, rounds, matches, students]);
 
+  const activeRound = rounds.find(r => !r.completed);
+  const allJudgesSubmittedForActiveRound = activeRound && (() => {
+    const roundMatches = matches.filter(m => m.roundId === activeRound.id);
+    if (roundMatches.length === 0) return false;
+    for (const m of roundMatches) {
+      const matchJudges = [m.judgeId, m.judgeId2, m.judgeId3, m.judgeId4].filter(Boolean);
+      if (matchJudges.length === 0) continue;
+      for (const jid of matchJudges) {
+        const judgeScores = scores.filter(s => s.judgeId === jid && s.roundId === activeRound.id);
+        if (judgeScores.length === 0) return false;
+        const allFinalized = judgeScores.every(s => s.isFinal === 1 || s.isFinal === true);
+        if (!allFinalized) return false;
+      }
+    }
+    return true;
+  })();
+
   // Auto-refresh for scores tab
   React.useEffect(() => {
     let interval;
@@ -115,6 +145,24 @@ export default function AdminDashboard() {
     }
     return () => clearInterval(interval);
   }, [activeTab, fetchData]);
+
+  // Default scores round filter when rounds load (only when empty or selected round no longer exists)
+  React.useEffect(() => {
+    if (rounds.length === 0) return;
+    const currentValid = selectedRoundForScores && selectedRoundForScores !== 'all' && rounds.find(r => r.id === selectedRoundForScores);
+    if (!currentValid && selectedRoundForScores !== 'all') {
+      setSelectedRoundForScores(rounds[0].id);
+    }
+  }, [rounds, selectedRoundForScores]);
+
+  // Default results round filter when rounds load
+  React.useEffect(() => {
+    if (rounds.length === 0) return;
+    const currentValid = selectedRoundForResultsView && selectedRoundForResultsView !== 'all' && rounds.find(r => r.id === selectedRoundForResultsView);
+    if (!currentValid && selectedRoundForResultsView !== 'all') {
+      setSelectedRoundForResultsView(rounds[0].id);
+    }
+  }, [rounds, selectedRoundForResultsView]);
 
   // Set defaults based on competition level
   React.useEffect(() => {
@@ -138,7 +186,13 @@ export default function AdminDashboard() {
   const [newStudent, setNewStudent] = useState({ name: '', teamId: '' });
   const [newJudge, setNewJudge] = useState({ name: '', pin: '', assignedClassId: '', schoolId: '', isChairman: false });
   const [newRound, setNewRound] = useState({ name: '', topic: '' });
-  const [newRoundCriteria, setNewRoundCriteria] = useState([]);
+  const [newRoundCriteria, setNewRoundCriteria] = useState(() => (
+    currentCompetition?.type === 'ditoi' ? ditoiCriteria : []
+  ));
+
+  React.useEffect(() => {
+    if (currentCompetition?.type === 'ditoi') setNewRoundCriteria(ditoiCriteria);
+  }, [currentCompetition?.id, currentCompetition?.type]);
   const [currentCriterionName, setCurrentCriterionName] = useState('');
   const [currentCriterionMax, setCurrentCriterionMax] = useState('10');
   const [chatMessage, setChatMessage] = useState('');
@@ -148,6 +202,7 @@ export default function AdminDashboard() {
   const [selectedRoundForPairing, setSelectedRoundForPairing] = useState(rounds[0]?.id || '');
   const [selectedCategoryForPairing, setSelectedCategoryForPairing] = useState('junior'); // Default to junior
   const [selectedCategoryForResults, setSelectedCategoryForResults] = useState('junior'); // Default to junior for results
+  const [selectedRoundForScoreCount, setSelectedRoundForScoreCount] = useState('');
   const [autoAssignJudges, setAutoAssignJudges] = useState(true);
   const [editingMatchId, setEditingMatchId] = useState(null);
   const [editedMatch, setEditedMatch] = useState(null);
@@ -178,107 +233,118 @@ export default function AdminDashboard() {
       const reader = new FileReader();
       reader.onload = async (e) => {
           const text = e.target.result;
-          const rows = text.split('\n').map(row => row.split(',')); // Simple CSV split, assumes no commas in values for now
+          const lines = text.split(/\r?\n/).filter(l => l.trim());
+          const rows = lines.map(line => parseCsvLine(line));
           
           setImportStatus('Processing...');
           let count = 0;
 
           try {
-              // 1. Detect Header / Column Mapping
-              const header = rows[0].map(c => c.trim().toLowerCase());
-              let colSurname = 1;
-              let colName = 2;
-              let colSchool = 3;
+              const header = (rows[0] || []).map(c => c.trim().toLowerCase());
+              const idxSurname = header.findIndex(h => (h.includes('επιθετο') && h.includes('διαγωνιζομεν')) || h.includes('επώνυμο') || h.includes('epitheto'));
+              const idxName = header.findIndex(h => (h.includes('ονομα') && h.includes('διαγωνιζομεν')) || ((h.includes('όνομα') || h.includes('onoma')) && !h.includes('σχολείο')));
+              const idxSchool = header.findIndex(h => h.includes('ονομασια') || h.includes('σχολείο') || h.includes('school'));
+              const idxTeam = header.findIndex(h => h.includes('ομαδα') || h.includes('team'));
 
-              // Try to find columns by name
-              const idxSurname = header.findIndex(h => h.includes('επώνυμο') || h.includes('surname') || h.includes('epitheto'));
-              const idxName = header.findIndex(h => h.includes('όνομα') || h.includes('name') || h.includes('onoma'));
-              const idxSchool = header.findIndex(h => h.includes('σχολείο') || h.includes('school') || h.includes('sxoleio'));
+              // ΛΙΣΤΑ ΣΥΜΜΕΤΕΧΟΝΤΩΝ 2026: ΟΝΟΜΑΣΙΑ ΣΧΟΛΕΙΟΥ, ΟΜΑΔΑ, ΕΠΙΘΕΤΟ ΔΙΑΓΩΝΙΖΟΜΕΝΟΥ, ΟΝΟΜΑ ΔΙΑΓΩΝΙΖΟΜΕΝΟΥ (cols 6,7,8,9)
+              const is2026Participants = (idxSurname >= 0 || header.some(h => h.includes('επιθετο') && h.includes('διαγωνιζομεν'))) && (idxName >= 0 || header.some(h => h.includes('ονομα') && h.includes('διαγωνιζομεν')));
+              const use2026Layout = is2026Participants || header.length >= 10;
+              const colSchool = idxSchool >= 0 ? idxSchool : (use2026Layout ? 6 : 3);
+              const colTeam = idxTeam >= 0 ? idxTeam : (use2026Layout ? 7 : 3);
+              const colSurname = idxSurname >= 0 ? idxSurname : (use2026Layout ? 8 : 1);
+              const colName = idxName >= 0 ? idxName : (use2026Layout ? 9 : 2);
 
-              if (idxSurname !== -1 && idxName !== -1 && idxSchool !== -1) {
-                  colSurname = idxSurname;
-                  colName = idxName;
-                  colSchool = idxSchool;
-                  console.log(`Detected CSV Columns: Surname=${colSurname}, Name=${colName}, School=${colSchool}`);
-              }
+              const looksLikeDate = (s) => /^\d{1,2}\/\d{1,2}\/\d{2,4}/.test((s || '').trim()) || /anonymous/i.test((s || '').trim());
+
+              let lastSchool = '';
+              let lastTeam = '';
 
               for (let i = 0; i < rows.length; i++) {
                   const row = rows[i];
-                  
-                  // Skip header row if we detected one
-                  if (i === 0 && (idxSurname !== -1 || idxName !== -1 || idxSchool !== -1)) continue;
+                  if (i === 0) continue;
 
-                  if (row.length < 3) continue; // Skip empty/invalid lines
+                  const schoolVal = (row[colSchool] || '').trim();
+                  const teamVal = (row[colTeam] || '').trim();
+                  const surname = (row[colSurname] || '').trim();
+                  const name = (row[colName] || '').trim();
 
-                  const surname = row[colSurname]?.trim();
-                  const name = row[colName]?.trim();
-                  const schoolName = row[colSchool]?.trim();
-
-                  if (!schoolName || !name || !surname) continue;
-                  // Skip if it looks like a header repeated
-                  if (surname.toLowerCase().includes('επώνυμο') || name.toLowerCase().includes('όνομα')) continue;
-
-                  const fullName = `${name} ${surname}`;
-
-                  // 1. Find or Create School
-                  let schoolId = schools.find(s => s.name === schoolName)?.id;
-                  if (!schoolId) {
-                      schoolId = 'sch_' + Date.now().toString() + '_' + Math.random().toString(36).substr(2, 5);
-                      // Optimistic local update
-                      schools.push({ id: schoolId, name: schoolName, competitionId: currentCompetition.id }); 
-                      await fetch(`${API_URL}/schools`, {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ id: schoolId, name: schoolName, competitionId: currentCompetition.id })
-                      });
+                  if (use2026Layout) {
+                      if (schoolVal) lastSchool = schoolVal;
+                      if (teamVal) lastTeam = teamVal;
                   }
 
-                  // 2. Handle Team Creation (Ditoi vs Protreptikoi)
-                  let teamId;
-                  const isProtreptikoi = currentCompetition?.type === 'protreptikoi';
+                  const effSchool = use2026Layout ? lastSchool : schoolVal;
+                  const effTeam = use2026Layout ? lastTeam : teamVal;
 
-                  if (isProtreptikoi) {
-                      // ONE Team per Student (Student Name as Team Name)
-                      // Team Name = Student Full Name
-                      const teamName = fullName;
-                      
-                      // Check if this "student-team" exists
-                      teamId = teams.find(t => t.name === teamName && t.category === importCategory && t.schoolId === schoolId)?.id;
-                      
+                  if (!name || !surname) continue;
+                  if (surname.toLowerCase().includes('επώνυμο') || name.toLowerCase().includes('όνομα')) continue;
+                  if (looksLikeDate(surname) || looksLikeDate(name)) continue;
+
+                  const fullName = `${name} ${surname}`.trim();
+                  if (!fullName) continue;
+
+                  const isProtreptikoi = currentCompetition?.type === 'protreptikoi';
+                  let teamId;
+
+                  if (isEikonikes) {
+                      const teamPseudonym = effTeam || effSchool;
+                      if (!teamPseudonym) continue;
+                      teamId = teams.find(t => t.name === teamPseudonym && t.category === importCategory && t.competitionId === currentCompetition.id)?.id;
                       if (!teamId) {
                           teamId = 'tm_' + Date.now().toString() + '_' + Math.random().toString(36).substr(2, 5);
-                          teams.push({ id: teamId, name: teamName, type: 'individual', schoolId, category: importCategory, competitionId: currentCompetition.id });
                           await fetch(`${API_URL}/teams`, {
                               method: 'POST',
                               headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ id: teamId, name: teamName, type: 'individual', schoolId, category: importCategory, competitionId: currentCompetition.id })
+                              body: JSON.stringify({ id: teamId, name: teamPseudonym, type: 'discreet', schoolId: null, category: importCategory, competitionId: currentCompetition.id })
                           });
+                          teams.push({ id: teamId, name: teamPseudonym, type: 'discreet', schoolId: null, category: importCategory, competitionId: currentCompetition.id });
                       }
                   } else {
-                      // ONE Team per School (Standard)
-                      const teamName = schoolName; 
-                      teamId = teams.find(t => t.name === teamName && t.category === importCategory && t.schoolId === schoolId)?.id;
-                      
-                      if (!teamId) {
-                          teamId = 'tm_' + Date.now().toString() + '_' + Math.random().toString(36).substr(2, 5);
-                          teams.push({ id: teamId, name: teamName, type: 'school', schoolId, category: importCategory, competitionId: currentCompetition.id });
-                          await fetch(`${API_URL}/teams`, {
+                      if (!effSchool) continue;
+                      let schoolId = schools.find(s => s.name === effSchool)?.id;
+                      if (!schoolId) {
+                          schoolId = 'sch_' + Date.now().toString() + '_' + Math.random().toString(36).substr(2, 5);
+                          schools.push({ id: schoolId, name: effSchool, competitionId: currentCompetition.id });
+                          await fetch(`${API_URL}/schools`, {
                               method: 'POST',
                               headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ id: teamId, name: teamName, type: 'school', schoolId, category: importCategory, competitionId: currentCompetition.id })
+                              body: JSON.stringify({ id: schoolId, name: effSchool, competitionId: currentCompetition.id })
                           });
+                      }
+
+                      if (isProtreptikoi) {
+                          const teamName = fullName;
+                          teamId = teams.find(t => t.name === teamName && t.category === importCategory && t.schoolId === schoolId)?.id;
+                          if (!teamId) {
+                              teamId = 'tm_' + Date.now().toString() + '_' + Math.random().toString(36).substr(2, 5);
+                              teams.push({ id: teamId, name: teamName, type: 'individual', schoolId, category: importCategory, competitionId: currentCompetition.id });
+                              await fetch(`${API_URL}/teams`, {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ id: teamId, name: teamName, type: 'individual', schoolId, category: importCategory, competitionId: currentCompetition.id })
+                              });
+                          }
+                      } else {
+                          const teamDisplayName = effTeam || effSchool;
+                          teamId = teams.find(t => t.name === teamDisplayName && t.category === importCategory && t.schoolId === schoolId)?.id;
+                          if (!teamId) {
+                              teamId = 'tm_' + Date.now().toString() + '_' + Math.random().toString(36).substr(2, 5);
+                              teams.push({ id: teamId, name: teamDisplayName, type: 'school', schoolId, category: importCategory, competitionId: currentCompetition.id });
+                              await fetch(`${API_URL}/teams`, {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ id: teamId, name: teamDisplayName, type: 'school', schoolId, category: importCategory, competitionId: currentCompetition.id })
+                              });
+                          }
                       }
                   }
 
-                  // 3. Create Student
-                  // Check if student exists? Maybe just add.
                   const studentId = 'std_' + Date.now().toString() + '_' + Math.random().toString(36).substr(2, 5);
                   await fetch(`${API_URL}/students`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ id: studentId, name: fullName, teamId, competitionId: currentCompetition.id })
                   });
-                  
                   count++;
               }
               
@@ -305,53 +371,65 @@ export default function AdminDashboard() {
       const reader = new FileReader();
       reader.onload = async (e) => {
           const text = e.target.result;
-          const lines = text.split('\n');
+          const lines = text.split(/\r?\n/).filter(l => l.trim());
+          const rows = lines.map(line => parseCsvLine(line));
           
           setJudgeImportStatus('Processing...');
           let count = 0;
 
-          // Helper for CSV parsing with quotes
-          const parseLine = (line) => {
-              const result = [];
-              let start = 0;
-              let inQuotes = false;
-              for (let i = 0; i < line.length; i++) {
-                  if (line[i] === '"') {
-                      inQuotes = !inQuotes;
-                  } else if (line[i] === ',' && !inQuotes) {
-                      let field = line.substring(start, i).trim();
-                      if (field.startsWith('"') && field.endsWith('"')) {
-                          field = field.substring(1, field.length - 1).replace(/""/g, '"');
-                      }
-                      result.push(field);
-                      start = i + 1;
-                  }
-              }
-              let lastField = line.substring(start).trim();
-              if (lastField.startsWith('"') && lastField.endsWith('"')) {
-                  lastField = lastField.substring(1, lastField.length - 1).replace(/""/g, '"');
-              }
-              result.push(lastField);
-              return result;
-          };
-
           try {
-              // Determine format based on header (line 0)
-              const header = lines[0] ? parseLine(lines[0]) : [];
-              const isDitoi = header.some(h => h.includes('δεν μπαίνουν στον 1ο γύρο')); // Format: Surname, Name, School, Availability
-              const isProtre = header.length === 3 && header[0].includes('ΕΠΩΝΥΜΟ') && header[1].includes('ΟΝΟΜΑ') && header[2].includes('ΣΧΟΛΕΙΟ'); // Format: Surname, Name, School
-              const isOldFormat = !isDitoi && !isProtre; // Old Format: Index, School, Name1, Surname1, ...
+              const header = (rows[0] || []).map(h => h.trim().toLowerCase());
+              const is2026Judges = header.some(h => h.includes('σχολειο προελευσης')) && header.some(h => h.includes('επιθετο'));
+              const isDitoi = header.some(h => h.includes('δεν μπαίνουν στον 1ο γύρο'));
+              const isProtre = header.length >= 3 && header.some(h => h.includes('επιθετο')) && header.some(h => h.includes('ονομα')) && header.some(h => h.includes('σχολειο')) && !is2026Judges;
+              const isOldFormat = !isDitoi && !isProtre && !is2026Judges;
 
-              // Skip header
               const startLine = isOldFormat ? 2 : 1;
 
-              for (let i = startLine; i < lines.length; i++) {
-                  const line = lines[i];
-                  if (!line.trim()) continue;
-
-                  const row = parseLine(line);
+              for (let i = startLine; i < rows.length; i++) {
+                  const row = rows[i];
+                  if (!row || row.length < 2) continue;
                   
-                  if (isOldFormat) {
+                  if (is2026Judges) {
+                      // ΛΙΣΤΑ ΚΡΙΤΩΝ 2026: col 1=school, 2=surname, 3=name, 4=phone
+                      const schoolName = (row[1] || '').trim();
+                      const surname = (row[2] || '').trim();
+                      const name = (row[3] || '').trim();
+                      const phone = (row[4] || '').trim();
+                      if (!schoolName || !surname || !name) continue;
+                      const fullName = `${name} ${surname}`.trim();
+                      if (!fullName) continue;
+
+                      let schoolId = schools.find(s => s.name === schoolName)?.id;
+                      if (!schoolId) {
+                          schoolId = 'sch_' + Date.now().toString() + '_' + Math.random().toString(36).substr(2, 5);
+                          schools.push({ id: schoolId, name: schoolName, competitionId: currentCompetition.id });
+                          await fetch(`${API_URL}/schools`, {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ id: schoolId, name: schoolName, competitionId: currentCompetition.id })
+                          });
+                      }
+
+                      const judgeId = 'jdg_' + Date.now().toString() + '_' + Math.random().toString(36).substr(2, 5);
+                      const pin = /^\d{6,}$/.test(phone.replace(/\D/g, '')) 
+                          ? phone.replace(/\D/g, '').slice(-6) 
+                          : Math.floor(100000 + Math.random() * 900000).toString();
+
+                      await fetch(`${API_URL}/judges`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                              id: judgeId,
+                              name: fullName,
+                              pin: pin,
+                              assignedClassId: '',
+                              schoolId: schoolId,
+                              competitionId: currentCompetition.id
+                          })
+                      });
+                      count++;
+                  } else if (isOldFormat) {
                       // Expected: Index, School, Name1, Surname1, Name2, Surname2, ...
                       if (row.length < 4) continue;
                       const schoolName = row[1];
@@ -585,6 +663,16 @@ export default function AdminDashboard() {
       }
   };
 
+  const ditoiCompletedWithoutWinner = () => {
+    if (!isDitoi) return [];
+    return matches.filter(m => {
+      const round = rounds.find(r => r.id === m.roundId);
+      if (!round?.completed) return false;
+      if (!m.team1Id || !m.team2Id) return false;
+      return !m.winnerTeamId;
+    });
+  };
+
   const handleGeneratePairings = async () => {
     if (!selectedRoundForPairing) return;
     
@@ -594,6 +682,14 @@ export default function AdminDashboard() {
     if (roundNum > 3) {
         alert('Η αυτόματη κλήρωση υποστηρίζεται μόνο για τους 3 πρώτους γύρους προς το παρόν.');
         return;
+    }
+
+    if (roundNum > 1) {
+        const pending = ditoiCompletedWithoutWinner();
+        if (pending.length > 0) {
+            alert(`Δεν μπορεί να γίνει κλήρωση. ${pending.length} ολοκληρωμένοι αγώνες δεν έχουν νικήτρια ομάδα. Ορίστε Νίκη σε κάθε αγώνα.`);
+            return;
+        }
     }
 
     if (confirm(`ΠΡΟΣΟΧΗ: Η δημιουργία νέων ζευγαριών για ${selectedCategoryForPairing === 'junior' ? 'Γυμνάσιο' : 'Λύκειο'} θα αντικαταστήσει τα υπάρχοντα ζευγάρια ΑΥΤΗΣ της κατηγορίας για αυτόν τον γύρο. Συνέχεια;`)) {
@@ -610,7 +706,7 @@ export default function AdminDashboard() {
       { name: 'Ο (Ομαδικότητα)', max: 10 },
       { name: 'Υ (Ύφος)', max: 10 },
       { name: 'Σ (Συμμετοχή)', max: 10 },
-      { name: 'Α (Αντίκρουση)', max: 10 }
+      { name: 'Α (Αντίλογος)', max: 10 }
     ]);
   };
 
@@ -638,7 +734,7 @@ export default function AdminDashboard() {
                       onChange={handleCsvUpload}
                       className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
                   />
-                  <p className="text-xs text-gray-500 mt-1">Format: ID, Επώνυμο, Όνομα, Σχολείο</p>
+                  <p className="text-xs text-gray-500 mt-1">Format: ΛΙΣΤΑ ΣΥΜΜΕΤΕΧΟΝΤΩΝ 2026 ή ID, Επώνυμο, Όνομα, Σχολείο</p>
               </div>
               <div>
                   <label className="block text-sm font-medium mb-1 dark:text-gray-300">Κατηγορία</label>
@@ -716,7 +812,44 @@ export default function AdminDashboard() {
 
   const renderTeams = () => (
     <div className="space-y-4">
-      {currentCompetition?.type !== 'protreptikoi' && (
+      {/* Eikonikes: simplified form – ψευδώνυμο (όνομα) μόνο, χωρίς σχολείο */}
+      {isEikonikes && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 p-4 bg-gray-50 dark:bg-gray-700/50 rounded border dark:border-gray-600">
+          <h3 className="md:col-span-2 font-bold text-lg mb-2 dark:text-white">Προσθήκη Ομάδας (ψευδώνυμο)</h3>
+          <input 
+            value={newTeam.name}
+            onChange={e => setNewTeam({...newTeam, name: e.target.value})}
+            placeholder="Ψευδώνυμο Ομάδας"
+            className="border p-2 rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+          />
+          <select 
+            value={newTeam.category || 'junior'}
+            onChange={e => setNewTeam({...newTeam, category: e.target.value})}
+            className="border p-2 rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+          >
+            {(currentCompetition?.level !== 'lykeio') && <option value="junior">Γυμνάσιο</option>}
+            {(currentCompetition?.level !== 'gymnasio') && <option value="senior">Λύκειο</option>}
+          </select>
+          <button 
+            onClick={() => { 
+              try {
+                if (newTeam.name?.trim()) { 
+                  addTeam({ ...newTeam, type: 'discreet', schoolId: null }); 
+                  setNewTeam({ name: '', schoolId: '', type: 'school', category: 'junior' }); 
+                } else {
+                  alert('Εισάγετε ψευδώνυμο ομάδας.');
+                }
+              } catch (err) {
+                alert(err.message);
+              }
+            }}
+            className="bg-blue-600 text-white px-4 py-2 rounded md:col-span-2 hover:bg-blue-700 mt-2"
+          >
+            Δημιουργία Ομάδας
+          </button>
+        </div>
+      )}
+      {currentCompetition?.type !== 'protreptikoi' && !isEikonikes && (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2 p-4 bg-gray-50 dark:bg-gray-700/50 rounded border dark:border-gray-600">
         <h3 className="md:col-span-2 font-bold text-lg mb-2 dark:text-white">Προσθήκη Ομάδας</h3>
         
@@ -805,12 +938,14 @@ export default function AdminDashboard() {
                        })()}
                   </div>
               ) : (
-                  // Standard Display
+                  // Standard Display (ditoi) or Eikonikes (διακριτές)
                   <>
                     <span className="font-semibold dark:text-white">{t.name}</span>
-                    <span className="text-xs ml-2 px-2 py-0.5 rounded bg-gray-100 dark:bg-gray-600 text-gray-600 dark:text-gray-300">
-                        {t.type === 'mixed' ? 'Μικτή' : schools.find(s => s.id === t.schoolId)?.name}
-                    </span>
+                    {!isEikonikes && (
+                      <span className="text-xs ml-2 px-2 py-0.5 rounded bg-gray-100 dark:bg-gray-600 text-gray-600 dark:text-gray-300">
+                          {t.type === 'mixed' ? 'Μικτή' : schools.find(s => s.id === t.schoolId)?.name}
+                      </span>
+                    )}
                     <span className={`text-xs ml-2 px-2 py-0.5 rounded text-white ${t.category === 'senior' ? 'bg-purple-500' : 'bg-green-500'}`}>
                         {t.category === 'senior' ? 'Λύκειο' : 'Γυμνάσιο'}
                     </span>
@@ -828,6 +963,44 @@ export default function AdminDashboard() {
 
   const renderStudents = () => (
     <div className="space-y-4">
+      {/* CSV Import - visible for all (eikonikes has no Schools tab) */}
+      <div className="bg-gray-50 dark:bg-gray-700/50 p-4 rounded border dark:border-gray-600 mb-6">
+          <h3 className="font-bold text-lg mb-2 dark:text-white flex items-center gap-2">
+              <Upload className="w-5 h-5" /> Μαζική Εισαγωγή Μαθητών
+          </h3>
+          <div className="flex flex-col md:flex-row gap-4 items-end">
+              <div className="flex-1">
+                  <label className="block text-sm font-medium mb-1 dark:text-gray-300">Αρχείο CSV</label>
+                  <input 
+                      type="file" 
+                      accept=".csv"
+                      onChange={handleCsvUpload}
+                      className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+                  />
+                  <p className="text-xs text-gray-500 mt-1">Format: ΛΙΣΤΑ ΣΥΜΜΕΤΕΧΟΝΤΩΝ 2026 ή ID, Επώνυμο, Όνομα, Σχολείο</p>
+              </div>
+              <div>
+                  <label className="block text-sm font-medium mb-1 dark:text-gray-300">Κατηγορία</label>
+                  <select 
+                      value={importCategory}
+                      onChange={e => setImportCategory(e.target.value)}
+                      className="border p-2 rounded dark:bg-gray-600 dark:border-gray-500 dark:text-white"
+                  >
+                      {(currentCompetition?.level !== 'lykeio') && <option value="junior">Γυμνάσιο (Junior)</option>}
+                      {(currentCompetition?.level !== 'gymnasio') && <option value="senior">Λύκειο (Senior)</option>}
+                  </select>
+              </div>
+              <button 
+                  onClick={processCsvImport}
+                  disabled={!csvFile}
+                  className="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed h-[42px]"
+              >
+                  Εισαγωγή
+              </button>
+          </div>
+          {importStatus && <p className="text-sm mt-2 font-bold text-blue-600 dark:text-blue-400">{importStatus}</p>}
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
         <input 
           value={newStudent.name}
@@ -900,9 +1073,14 @@ export default function AdminDashboard() {
           return (
             <li key={s.id} className="flex justify-between items-center bg-white dark:bg-gray-700 p-3 rounded shadow-sm border dark:border-gray-600">
               <div className="flex-1">
-                <span className="font-semibold dark:text-white">{s.name}</span>
                 {isEditing ? (
-                     <div className="flex gap-2 mt-1">
+                     <div className="flex flex-wrap gap-2 mt-1">
+                         <input
+                            value={editedStudentName}
+                            onChange={e => setEditedStudentName(e.target.value)}
+                            placeholder="Όνομα Μαθητή"
+                            className="text-sm border p-1 rounded dark:bg-gray-600 dark:border-gray-500 dark:text-white flex-1 min-w-[120px]"
+                         />
                          <select 
                             value={editedStudentTeamId}
                             onChange={e => setEditedStudentTeamId(e.target.value)}
@@ -913,7 +1091,12 @@ export default function AdminDashboard() {
                          </select>
                          <button 
                             onClick={() => {
-                                updateStudent(s.id, { teamId: editedStudentTeamId });
+                                const updates = {};
+                                if (editedStudentName.trim()) updates.name = editedStudentName.trim();
+                                if (editedStudentTeamId) updates.teamId = editedStudentTeamId;
+                                if (Object.keys(updates).length > 0) {
+                                    updateStudent(s.id, updates);
+                                }
                                 setEditingStudentId(null);
                             }}
                             className="bg-green-600 text-white px-2 py-0.5 rounded text-xs"
@@ -928,16 +1111,19 @@ export default function AdminDashboard() {
                          </button>
                      </div>
                 ) : (
-                    <span className="text-sm text-gray-500 dark:text-gray-300 ml-2 group relative">
-                      ({team?.name})
-                      <button 
-                        onClick={() => { setEditingStudentId(s.id); setEditedStudentTeamId(s.teamId); }}
-                        className="ml-2 text-blue-500 hover:text-blue-700 text-xs opacity-0 group-hover:opacity-100 transition-opacity"
-                        title="Αλλαγή Ομάδας"
-                      >
-                          <Edit2 className="w-3 h-3 inline" />
-                      </button>
-                    </span>
+                    <>
+                      <span className="font-semibold dark:text-white">{s.name}</span>
+                      <span className="text-sm text-gray-500 dark:text-gray-300 ml-2 group relative">
+                        ({team?.name})
+                        <button 
+                          onClick={() => { setEditingStudentId(s.id); setEditedStudentTeamId(s.teamId); setEditedStudentName(s.name); }}
+                          className="ml-2 text-blue-500 hover:text-blue-700 text-xs opacity-0 group-hover:opacity-100 transition-opacity"
+                          title="Επεξεργασία"
+                        >
+                            <Edit2 className="w-3 h-3 inline" />
+                        </button>
+                      </span>
+                    </>
                 )}
               </div>
               <button onClick={() => removeStudent(s.id)} className="text-red-500 hover:text-red-700 dark:hover:text-red-400">Διαγραφή</button>
@@ -972,7 +1158,7 @@ export default function AdminDashboard() {
                       onChange={handleJudgeCsvUpload}
                       className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
                   />
-                  <p className="text-xs text-gray-500 mt-1">Format: Index, Σχολείο, Όνομα 1, Επώνυμο 1, ...</p>
+                  <p className="text-xs text-gray-500 mt-1">Format: ΛΙΣΤΑ ΚΡΙΤΩΝ 2026 ή Index, Σχολείο, Όνομα 1, Επώνυμο 1, ...</p>
               </div>
               <button 
                   onClick={processJudgeCsvImport}
@@ -1148,10 +1334,11 @@ export default function AdminDashboard() {
 
       <button 
           onClick={() => { 
-            if(newRound.name) { 
-              addRound({ ...newRound, topic: '', criteria: newRoundCriteria }); 
+            if(newRound.name) {
+              const criteria = (isDitoi && newRoundCriteria.length === 0) ? ditoiCriteria : newRoundCriteria;
+              addRound({ ...newRound, topic: '', criteria }); 
               setNewRound({ name: '', topic: '' }); 
-              setNewRoundCriteria([]);
+              setNewRoundCriteria(isDitoi ? ditoiCriteria : []);
             } 
           }}
           className="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 w-full md:w-auto"
@@ -1184,6 +1371,10 @@ export default function AdminDashboard() {
   );
 
   const renderResults = () => {
+    const roundsToInclude = selectedRoundForResultsView && selectedRoundForResultsView !== 'all'
+        ? [selectedRoundForResultsView]
+        : rounds.map(r => r.id);
+
     // 1. Calculate Team Standings
     const teamStats = teams.map(t => ({
         ...t,
@@ -1197,33 +1388,36 @@ export default function AdminDashboard() {
 
     matches.forEach(m => {
         if (!m.roundId) return; // Skip if no round?
+        if (!roundsToInclude.includes(m.roundId)) return; // Filter by selected round(s)
         
         // Check if round is completed
         const round = rounds.find(r => r.id === m.roundId);
         if (!round || !round.completed) return;
         
-        // Calculate scores for this match
-        const getTeamScore = (tid) => {
-            const teamStudents = students.filter(s => s.teamId === tid);
-            return teamStudents.reduce((acc, s) => {
-                const sc = scores.find(score => score.studentId === s.id && score.roundId === m.roundId);
-                return acc + (sc ? sc.scoreValue : 0);
-            }, 0);
-        };
+        const s1 = getTeamScoreForRound(m.team1Id, m.roundId);
+        const s2 = m.team2Id ? getTeamScoreForRound(m.team2Id, m.roundId) : 0;
 
         if (m.team1Id && m.team2Id) {
-            const s1 = getTeamScore(m.team1Id);
-            const s2 = getTeamScore(m.team2Id);
-            
             const t1 = teamStats.find(t => t.id === m.team1Id);
             const t2 = teamStats.find(t => t.id === m.team2Id);
 
             if(t1) t1.points += s1;
             if(t2) t2.points += s2;
 
-            if (s1 > s2) { if(t1) t1.wins += 1; }
-            else if (s2 > s1) { if(t2) t2.wins += 1; }
-            else { if(t1) t1.wins += 0.5; if(t2) t2.wins += 0.5; }
+            if (isDitoi) {
+              if (m.winnerTeamId === m.team1Id) { if(t1) t1.wins += 1; }
+              else if (m.winnerTeamId === m.team2Id) { if(t2) t2.wins += 1; }
+              else if (s1 > s2) { if(t1) t1.wins += 1; }
+              else if (s2 > s1) { if(t2) t2.wins += 1; }
+            } else if (m.winnerTeamId || m.isDraw) {
+              if (m.isDraw) { if(t1) t1.wins += 0.5; if(t2) t2.wins += 0.5; }
+              else if (m.winnerTeamId === m.team1Id) { if(t1) t1.wins += 1; }
+              else if (m.winnerTeamId === m.team2Id) { if(t2) t2.wins += 1; }
+            } else {
+              if (s1 > s2) { if(t1) t1.wins += 1; }
+              else if (s2 > s1) { if(t2) t2.wins += 1; }
+              else { if(t1) t1.wins += 0.5; if(t2) t2.wins += 0.5; }
+            }
         } else if (m.team1Id && !m.team2Id) {
             // Bye
              const t1 = teamStats.find(t => t.id === m.team1Id);
@@ -1234,11 +1428,34 @@ export default function AdminDashboard() {
     const juniorStandings = teamStats.filter(t => t.category === 'junior').sort((a, b) => b.wins - a.wins || b.points - a.points);
     const seniorStandings = teamStats.filter(t => t.category === 'senior').sort((a, b) => b.wins - a.wins || b.points - a.points);
 
-    // 2. Calculate Speaker Standings
+    // 2. Calculate Speaker Standings (sum from all judges per round, then across selected round(s))
+    // M.O. is that total divided by the judges whose ballots were included (one role per round).
+    const judgesInSpeakerTotal = (studentId) => {
+        let count = 0;
+        roundsToInclude.forEach(rId => {
+            const studentScores = scores.filter(sc => sc.studentId === studentId && sc.roundId === rId);
+            const byRole = {};
+            studentScores.forEach(sc => {
+                const role = sc.speakerRole || '1';
+                if (!byRole[role]) byRole[role] = [];
+                byRole[role].push(sc);
+            });
+            const roleLists = Object.values(byRole);
+            if (roleLists.length === 0) return;
+            const best = roleLists.reduce((bestList, list) => {
+                const sum = list.reduce((a, sc) => a + (sc.scoreValue || 0), 0);
+                const bestSum = bestList.reduce((a, sc) => a + (sc.scoreValue || 0), 0);
+                return sum > bestSum ? list : bestList;
+            });
+            const judges = new Set(best.map(sc => sc.judgeId).filter(Boolean));
+            count += judges.size || best.length;
+        });
+        return count;
+    };
     const speakerStats = students.map(s => {
-        const studentScores = scores.filter(sc => sc.studentId === s.id);
-        const totalScore = studentScores.reduce((acc, sc) => acc + sc.scoreValue, 0);
-        const avgScore = studentScores.length > 0 ? (totalScore / studentScores.length) : 0;
+        const totalScore = roundsToInclude.reduce((sum, rId) => sum + getSpeakerScoreForRound(s.id, rId), 0);
+        const judgeCount = judgesInSpeakerTotal(s.id);
+        const avgScore = judgeCount > 0 ? (totalScore / judgeCount) : 0;
         const team = teams.find(t => t.id === s.teamId);
         
         return {
@@ -1252,6 +1469,36 @@ export default function AdminDashboard() {
 
     const juniorSpeakers = speakerStats.filter(s => s.category === 'junior').sort((a, b) => b.totalScore - a.totalScore || b.avgScore - a.avgScore);
     const seniorSpeakers = speakerStats.filter(s => s.category === 'senior').sort((a, b) => b.totalScore - a.totalScore || b.avgScore - a.avgScore);
+
+    const roleLabels = isEikonikes
+      ? ['1ος δικηγόρος', '1ος μάρτυρας', '2ος μάρτυρας', '3ος μάρτυρας', '2ος δικηγόρος']
+      : ['1ος Ομιλητής', '2ος Ομιλητής', '3ος Ομιλητής', '4ος Ομιλητής', '5ος Ομιλητής'];
+    const getScoreBreakdown = (studentId) => {
+      const studentScores = scores.filter(sc => sc.studentId === studentId);
+      if (studentScores.length === 0) return null;
+      const byRound = {};
+      studentScores.forEach(sc => {
+        if (!byRound[sc.roundId]) byRound[sc.roundId] = [];
+        byRound[sc.roundId].push(sc);
+      });
+      return Object.entries(byRound).map(([rId, scs]) => {
+        const r = rounds.find(round => round.id === rId);
+        return (
+          <div key={rId} className="mb-2">
+            <div className="font-bold text-amber-300">{r?.name || rId}</div>
+            {scs.map((sc, i) => {
+              const judge = judges.find(j => j.id === sc.judgeId);
+              const role = sc.speakerRole ? roleLabels[parseInt(sc.speakerRole, 10) - 1] || `Θέση ${sc.speakerRole}` : '-';
+              return (
+                <div key={i} className="text-xs pl-2">
+                  {role}: {judge?.name || sc.judgeId} → {sc.scoreValue ?? '-'}
+                </div>
+              );
+            })}
+          </div>
+        );
+      });
+    };
 
     const renderTable = (data, type, tableId) => (
         <div className="overflow-x-auto" id={tableId}>
@@ -1268,7 +1515,11 @@ export default function AdminDashboard() {
                 </thead>
                 <tbody>
                     {data.map((item, idx) => (
-                        <tr key={item.id} className={`border-b dark:border-gray-600 ${idx < 4 ? 'bg-yellow-50 dark:bg-yellow-900/10 font-bold' : ''}`}>
+                        <tr key={item.id} className={`border-b dark:border-gray-600 ${
+                          type === 'team' && idx < 4 ? 'bg-yellow-50 dark:bg-yellow-900/10 font-bold' : 
+                          type === 'speaker' && isEikonikes && idx < 10 ? 'bg-yellow-50 dark:bg-yellow-900/10 font-bold' :
+                          type === 'speaker' && !isEikonikes && idx < 4 ? 'bg-yellow-50 dark:bg-yellow-900/10 font-bold' : ''
+                        }`}>
                             <td className="px-4 py-2">{idx + 1}</td>
                             <td className="px-4 py-2">{item.displayName || item.name}</td>
                             {type === 'speaker' && <td className="px-4 py-2">
@@ -1283,7 +1534,15 @@ export default function AdminDashboard() {
                                 )}
                             </td>}
                             <td className="px-4 py-2 text-right">{type === 'team' ? item.wins : item.avgScore.toFixed(2)}</td>
-                            {type === 'speaker' && <td className="px-4 py-2 text-right font-bold text-blue-600 dark:text-blue-400">{item.totalScore}</td>}
+                            {type === 'speaker' && (
+                            <td className="px-4 py-2 text-right font-bold text-blue-600 dark:text-blue-400 relative group">
+                              <span className="cursor-help underline decoration-dotted decoration-blue-400">{item.totalScore}</span>
+                              <div className="absolute right-0 top-full z-50 hidden group-hover:block mt-1 p-3 bg-gray-900 text-white text-xs rounded shadow-xl max-w-sm max-h-64 overflow-auto pointer-events-none">
+                                <div className="font-semibold text-gray-200 mb-1">Ανάλυση βαθμολογίας:</div>
+                                {getScoreBreakdown(item.id) || 'Δεν υπάρχουν βαθμολογίες'}
+                              </div>
+                            </td>
+                            )}
                             {type === 'team' && <td className="px-4 py-2 text-right">{item.points.toFixed(1)}</td>}
                         </tr>
                     ))}
@@ -1292,8 +1551,50 @@ export default function AdminDashboard() {
         </div>
     );
 
+    const roundIdForCount = selectedRoundForScoreCount || rounds[0]?.id;
+    const roundMatchesForCount = matches.filter(m => m.roundId === roundIdForCount);
+    const speakerCountForExpected = isEikonikes ? 5 : 3;
+    let expectedScores = 0;
+    roundMatchesForCount.forEach(m => {
+        const positionsTeam1 = Math.min(speakerCountForExpected, students.filter(s => s.teamId === m.team1Id).length);
+        const positionsTeam2 = m.team2Id ? Math.min(speakerCountForExpected, students.filter(s => s.teamId === m.team2Id).length) : 0;
+        const judgeCount = [m.judgeId, m.judgeId2, m.judgeId3, m.judgeId4].filter(Boolean).length;
+        expectedScores += (positionsTeam1 + positionsTeam2) * Math.max(1, judgeCount);
+    });
+    const receivedScores = scores.filter(s => s.roundId === roundIdForCount).length;
+
     return (
         <div className="space-y-8">
+            <div className="bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg p-4 mb-6">
+                <h3 className="font-bold text-lg mb-3 dark:text-white">Κατάσταση Βαθμολογιών ανά Γύρο</h3>
+                <div className="flex flex-wrap items-center gap-4">
+                    <label className="font-medium dark:text-gray-300">Γύρος:</label>
+                    <select
+                        value={selectedRoundForScoreCount || rounds[0]?.id || ''}
+                        onChange={e => setSelectedRoundForScoreCount(e.target.value)}
+                        className="border p-2 rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                    >
+                        {rounds.map(r => (
+                            <option key={r.id} value={r.id}>{r.name}</option>
+                        ))}
+                    </select>
+                    <span className="font-mono text-lg">
+                        <span className="text-blue-600 dark:text-blue-400 font-bold">{receivedScores}</span>
+                        <span className="text-gray-500 dark:text-gray-400"> / </span>
+                        <span className="font-bold dark:text-white">{expectedScores}</span>
+                        <span className="text-gray-600 dark:text-gray-400 text-sm ml-1">βαθμολογίες</span>
+                    </span>
+                    {expectedScores > 0 && (
+                        <span className={`text-sm font-medium ${receivedScores >= expectedScores ? 'text-green-600 dark:text-green-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                            {receivedScores >= expectedScores ? '✓ Πλήρης' : `Λείπουν ${expectedScores - receivedScores}`}
+                        </span>
+                    )}
+                </div>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
+                    Αναμενόμενες: θέσεις ομιλητών ({speakerCountForExpected}/ομάδα) × ομάδες ανά αγώνα × κριτές
+                </p>
+            </div>
+
             <div className="flex flex-col md:flex-row justify-between items-center mb-4 gap-4">
                 <div className="flex gap-4">
                     <button 
@@ -1316,16 +1617,32 @@ export default function AdminDashboard() {
                     </button>
                 </div>
                 
-                <div className="flex items-center gap-2">
-                    <label className="font-bold dark:text-white">Προβολή:</label>
-                    <select
-                        value={selectedCategoryForResults}
-                        onChange={e => setSelectedCategoryForResults(e.target.value)}
-                        className="border p-2 rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                    >
-                        {(currentCompetition?.level !== 'lykeio') && <option value="junior">Γυμνάσιο (Junior)</option>}
-                        {(currentCompetition?.level !== 'gymnasio') && <option value="senior">Λύκειο (Senior)</option>}
-                    </select>
+                <div className="flex items-center gap-4 flex-wrap">
+                    <div className="flex items-center gap-2">
+                        <label className="font-bold dark:text-white">Γύρος:</label>
+                        <select
+                            value={selectedRoundForResultsView || 'all'}
+                            onChange={e => setSelectedRoundForResultsView(e.target.value)}
+                            className="border p-2 rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                            title="Εμφάνιση αποτελεσμάτων ανά γύρο"
+                        >
+                            <option value="all">Όλοι οι γύροι</option>
+                            {rounds.map(r => (
+                                <option key={r.id} value={r.id}>{r.name}</option>
+                            ))}
+                        </select>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <label className="font-bold dark:text-white">Προβολή:</label>
+                        <select
+                            value={selectedCategoryForResults}
+                            onChange={e => setSelectedCategoryForResults(e.target.value)}
+                            className="border p-2 rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                        >
+                            {(currentCompetition?.level !== 'lykeio') && <option value="junior">Γυμνάσιο (Junior)</option>}
+                            {(currentCompetition?.level !== 'gymnasio') && <option value="senior">Λύκειο (Senior)</option>}
+                        </select>
+                    </div>
                 </div>
             </div>
 
@@ -1363,11 +1680,24 @@ export default function AdminDashboard() {
   };
 
   const renderScores = () => {
+    const speakingPositionsScored = (teamId, rId) => {
+        const teamStudentIds = new Set(students.filter(s => s.teamId === teamId).map(s => s.id));
+        const roles = new Set(
+            scores
+                .filter(sc => sc.roundId === rId && teamStudentIds.has(sc.studentId))
+                .map(sc => String(sc.speakerRole || ''))
+        );
+        return ['1', '2', '3'].every(role => roles.has(role));
+    };
+
     const isRoundComplete = (rId) => {
         const roundMatches = matches.filter(m => m.roundId === rId);
         if (roundMatches.length === 0) return false;
         return roundMatches.every(m => {
             if (!m.team2Id) return true;
+            if (isDitoi) {
+                return speakingPositionsScored(m.team1Id, rId) && speakingPositionsScored(m.team2Id, rId);
+            }
             const t1Students = students.filter(s => s.teamId === m.team1Id);
             const t2Students = students.filter(s => s.teamId === m.team2Id);
             const t1Scored = t1Students.every(s => scores.some(sc => sc.studentId === s.id && sc.roundId === rId));
@@ -1380,6 +1710,11 @@ export default function AdminDashboard() {
     const canGenerateRound2 = round1Id && isRoundComplete(round1Id);
 
     const handleGenerateRound2 = async () => {
+        const pending = ditoiCompletedWithoutWinner();
+        if (pending.length > 0) {
+            alert(`Δεν μπορεί να γίνει κλήρωση. ${pending.length} ολοκληρωμένοι αγώνες δεν έχουν νικήτρια ομάδα. Ορίστε Νίκη σε κάθε αγώνα.`);
+            return;
+        }
         if (!confirm('Είστε σίγουροι ότι θέλετε να προχωρήσετε στην κλήρωση του 2ου Γύρου; Βεβαιωθείτε ότι όλες οι βαθμολογίες έχουν καταχωρηθεί.')) return;
         const nextRound = rounds[1];
         if (!nextRound) { alert('Δεν βρέθηκε 2ος Γύρος!'); return; }
@@ -1396,127 +1731,29 @@ export default function AdminDashboard() {
       }
     };
 
-    const handleDebugRandomGrades = async () => {
-        const roundId = selectedRoundForPairing || rounds[0]?.id; 
-        if (!roundId) { alert('No round found'); return; }
-
-        const round = rounds.find(r => r.id === roundId);
-        
-        if (!confirm(`DEBUG: Θέλετε να δημιουργηθούν τυχαίες βαθμολογίες για τον γύρο "${round?.name}"; Αυτό θα επηρεάσει τα αποτελέσματα.`)) return;
-        const criteria = round.criteria || [];
-
-        // For each match in this round
-        const currentMatches = matches.filter(m => m.roundId === roundId);
-        
-        for (const m of currentMatches) {
-            if (!m.judgeId || !m.team1Id) continue; // Need judge and at least 1 team
-
-            // Function to grade a team
-            const gradeTeam = async (teamId, isTeam1) => {
-                if (!teamId) return;
-                const teamStudents = students.filter(s => s.teamId === teamId);
-                // Pick random 3 students if more than 3
-                const studentsToGrade = teamStudents.sort(() => 0.5 - Math.random()).slice(0, 3);
-                
-                for (let i = 0; i < studentsToGrade.length; i++) {
-                    const s = studentsToGrade[i];
-                    const role = (i + 1).toString();
-                    
-                    let totalScore = 0;
-                    let criteriaScores = {};
-
-                    if (criteria.length > 0) {
-                        for (const c of criteria) {
-                             // Logic from JudgeDashboard:
-                             // Rebuttal (A) NA for 1st Prop
-                             const isRebuttal = c.name.startsWith('A') || c.name.startsWith('Α');
-                             const isArg = c.name.startsWith('E') || c.name.startsWith('Ε');
-                             
-                             if (isTeam1 && role === '1' && isRebuttal) {
-                                 criteriaScores[c.name] = 0;
-                                 continue;
-                             }
-
-                             // Random score between 4 and max
-                             let rawScore = Math.floor(Math.random() * (c.max - 3)) + 4; 
-                             if (rawScore > c.max) rawScore = c.max;
-                             
-                             // IMPORTANT: Store raw score in criteriaScores
-                             // But calculate finalVal based on doubling rule
-                             
-                             criteriaScores[c.name] = rawScore;
-                             
-                             let finalVal = rawScore;
-                             if (isTeam1 && role === '1' && isArg) {
-                                 finalVal = rawScore * 2;
-                                 // Update criteriaScores to reflect the doubled value?
-                                 // No, JudgeDashboard stores raw value in state but total adds doubled.
-                                 // However, Admin Dashboard results view usually just sums criteriaScores or shows total.
-                                 // If we want the individual breakdown to show the "effective" points, we might keep it raw but label it.
-                                 // BUT: getTeamScore and other stats rely on `score.scoreValue` (total).
-                                 // The individual criterion display in results table shows `v`.
-                                 // Let's store the DOUBLED value in criteriaScores for clarity in the breakdown?
-                                 // Or stick to raw 0-10 and let the total reflect the math.
-                                 // Current implementation in JudgeDashboard:
-                                 // criteriaScores[c.name] = val; // Store raw score
-                                 // total += finalVal;
-                                 // So criteriaScores has raw (single) score.
-                                 // But wait, if I want to see that it was doubled, I have to know the rule.
-                                 
-                                 // Let's stick to JudgeDashboard logic:
-                                 // criteriaScores has RAW value.
-                                 // scoreValue has WEIGHTED total.
-                             }
-                             totalScore += finalVal;
-                        }
-                    } else {
-                        // Simple scoring 4-10
-                        totalScore = Math.floor(Math.random() * 7) + 4; // 4-10
-                    }
-
-                    // Post score directly to API to avoid context overhead/race conditions in loop
-                    await fetch(`${API_URL}/scores`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            studentId: s.id,
-                            judgeId: m.judgeId,
-                            roundId: roundId,
-                            scoreValue: totalScore,
-                            criteriaScores: criteriaScores,
-                            speakerRole: role,
-                            timestamp: new Date().toISOString(),
-                            competitionId: currentCompetition.id
-                        })
-                    });
-                }
-            };
-
-            await gradeTeam(m.team1Id, true);
-            if (m.team2Id) await gradeTeam(m.team2Id, false);
-        }
-        
-        alert('Debug: Random grades assigned!');
-        fetchData();
-    };
-
-    const sortedScores = [...scores].sort((a, b) => b.scoreValue - a.scoreValue);
+    const filteredScores = selectedRoundForScores && selectedRoundForScores !== 'all'
+        ? scores.filter(s => s.roundId === selectedRoundForScores)
+        : scores;
+    const sortedScores = [...filteredScores].sort((a, b) => b.scoreValue - a.scoreValue);
 
     return (
       <div className="space-y-4">
-        <div className="flex justify-between items-center">
-            <h3 className="font-bold text-lg dark:text-white">Βαθμολογίες</h3>
-            <div className="flex gap-2">
-                {/* Debug Button Disabled
-                <button 
-                    onClick={handleDebugRandomGrades}
-                    className="bg-yellow-600 text-white px-4 py-2 rounded hover:bg-yellow-700 flex items-center gap-2 text-xs font-mono"
-                    title="DEBUG: Random Grades"
+        <div className="flex justify-between items-center flex-wrap gap-2">
+            <div className="flex items-center gap-3">
+                <h3 className="font-bold text-lg dark:text-white">Βαθμολογίες</h3>
+                <select
+                    value={selectedRoundForScores || 'all'}
+                    onChange={e => setSelectedRoundForScores(e.target.value)}
+                    className="border p-2 rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm"
+                    title="Φίλτρο ανά γύρο"
                 >
-                    🐞 DEBUG GRADE
-                </button>
-                */}
-
+                    <option value="all">Όλοι οι γύροι</option>
+                    {rounds.map(r => (
+                        <option key={r.id} value={r.id}>{r.name}</option>
+                    ))}
+                </select>
+            </div>
+            <div className="flex gap-2">
                 {canGenerateRound2 && (
                     <button 
                         onClick={handleGenerateRound2}
@@ -1564,6 +1801,7 @@ export default function AdminDashboard() {
                     <td className="p-3">
                         <div className="font-semibold">{student?.name}</div>
                         {score.speakerRole && <div className="text-xs text-gray-500">Θέση: {score.speakerRole}</div>}
+                        {score.comment && <div className="text-xs text-gray-500 mt-1 max-w-xs">{score.comment}</div>}
                     </td>
                     <td className="p-3">{team?.name}</td>
                     <td className="p-3">{judge?.name}</td>
@@ -1617,13 +1855,15 @@ export default function AdminDashboard() {
                                 {score.criteriaScores && Object.keys(score.criteriaScores).length > 0 && (
                                     <div className="text-xs text-gray-500 dark:text-gray-400 font-normal text-right max-w-md flex flex-wrap justify-end gap-x-2">
                                         {Object.entries(score.criteriaScores).map(([k, v]) => {
-                                            // Check if this criterion was doubled
+                                            const numVal = typeof v === 'number' ? v : parseFloat(v);
+                                            const isRebuttal = k.startsWith('A') || k.startsWith('Α');
                                             const isTeam1 = team?.id === matches.find(m => m.roundId === round?.id && (m.team1Id === team?.id || m.team2Id === team?.id))?.team1Id;
-                                            const isArg = k.startsWith('E') || k.startsWith('Ε');
-                                            const isDoubled = isTeam1 && score.speakerRole === '1' && isArg;
-                                            
+                                            const isRebuttalNA = !isEikonikes && !isDitoi && isTeam1 && score.speakerRole === '1' && isRebuttal;
+                                            const criterion = round?.criteria?.find(c => c.name === k || c.name.startsWith(k.split(' ')[0]));
+                                            const cMax = criterion && typeof criterion.max === 'number' ? criterion.max : 10;
+                                            const isWrong = !isRebuttalNA && (numVal === 0 || numVal > cMax);
                                             return (
-                                                <span key={k} title={k} className={isDoubled ? 'text-red-600 dark:text-red-400 font-bold' : ''}>
+                                                <span key={k} title={k} className={isWrong ? 'text-red-600 dark:text-red-400 font-bold' : ''}>
                                                     {k.split(' ')[0]}: <span className="font-semibold text-gray-700 dark:text-gray-300">{v}</span>
                                                 </span>
                                             );
@@ -1788,6 +2028,7 @@ export default function AdminDashboard() {
                                     const j1 = judges.find(j => j.id === m.judgeId);
                                     const j2 = judges.find(j => j.id === m.judgeId2);
                                     const j3 = judges.find(j => j.id === m.judgeId3);
+                                    const j4 = judges.find(j => j.id === m.judgeId4);
 
                                     const checkConflict = (judge) => {
                                         if (!judge) return false;
@@ -1797,11 +2038,15 @@ export default function AdminDashboard() {
                                     const conflict1 = checkConflict(j1);
                                     const conflict2 = checkConflict(j2);
                                     const conflict3 = checkConflict(j3);
+                                    const conflict4 = checkConflict(j4);
                                     
                                     // Check judge vs judge conflicts (same school)
                                     const j1j2Conflict = j1 && j2 && j1.schoolId === j2.schoolId;
                                     const j1j3Conflict = j1 && j3 && j1.schoolId === j3.schoolId;
                                     const j2j3Conflict = j2 && j3 && j2.schoolId === j3.schoolId;
+                                    const j1j4Conflict = j1 && j4 && j1.schoolId === j4.schoolId;
+                                    const j2j4Conflict = j2 && j4 && j2.schoolId === j4.schoolId;
+                                    const j3j4Conflict = j3 && j4 && j3.schoolId === j4.schoolId;
 
                                     return (
                                         <div key={match.id} className="bg-white dark:bg-gray-700 border-2 border-blue-500 rounded p-3 shadow-md flex flex-col gap-2">
@@ -1883,7 +2128,29 @@ export default function AdminDashboard() {
                                             </select>
                                             {conflict3 && <div className="text-xs text-red-500 font-bold">Σύγκρουση: Ο Κριτής 3 είναι από το ίδιο σχολείο με ομάδα!</div>}
 
-                                            {(j1j2Conflict || j1j3Conflict || j2j3Conflict) && (
+                                            {/* Judge 4 - Eikonikes only */}
+                                            {isEikonikes && (
+                                                <>
+                                                <select 
+                                                    value={m.judgeId4 || ''}
+                                                    onChange={e => setEditedMatch({...m, judgeId4: e.target.value})}
+                                                    className={`border p-1 rounded dark:bg-gray-600 dark:text-white text-sm ${conflict4 ? 'border-red-500 bg-red-50 dark:bg-red-900/20' : ''}`}
+                                                >
+                                                    <option value="">Επιλογή Κριτή 4...</option>
+                                                    {judges.map(j => {
+                                                        const s = schools.find(sch => sch.id === j.schoolId);
+                                                        return (
+                                                            <option key={j.id} value={j.id}>
+                                                                {j.name} {s ? `(${s.name})` : ''}
+                                                            </option>
+                                                        );
+                                                    })}
+                                                </select>
+                                                {conflict4 && <div className="text-xs text-red-500 font-bold">Σύγκρουση: Ο Κριτής 4 είναι από το ίδιο σχολείο με ομάδα!</div>}
+                                                </>
+                                            )}
+
+                                            {(j1j2Conflict || j1j3Conflict || j2j3Conflict || j1j4Conflict || j2j4Conflict || j3j4Conflict) && (
                                                 <div className="text-xs text-orange-500 font-bold mt-1">
                                                     Προσοχή: Κριτές από το ίδιο σχολείο στο πάνελ!
                                                 </div>
@@ -1903,6 +2170,7 @@ export default function AdminDashboard() {
                                                              updates.judgeId = existingMatchWithRoom.judgeId;
                                                              updates.judgeId2 = existingMatchWithRoom.judgeId2;
                                                              updates.judgeId3 = existingMatchWithRoom.judgeId3;
+                                                             updates.judgeId4 = existingMatchWithRoom.judgeId4;
                                                         }
                                                     }
                                                     setEditedMatch({...m, ...updates});
@@ -1956,6 +2224,7 @@ export default function AdminDashboard() {
                                 const judge = judges.find(j => j.id === match.judgeId);
                                 const judge2 = judges.find(j => j.id === match.judgeId2);
                                 const judge3 = judges.find(j => j.id === match.judgeId3);
+                                const judge4 = judges.find(j => j.id === match.judgeId4);
                                 const room = classes.find(c => c.id === match.classId);
                                 
                                 return (
@@ -1977,6 +2246,7 @@ export default function AdminDashboard() {
                                             <div className="flex justify-between items-center p-2 bg-blue-50 dark:bg-blue-900/30 rounded">
                                                 <div className="flex flex-col">
                                                     <span className="font-semibold dark:text-white truncate">{t1?.name || 'Bye'}</span>
+                                                    {isDitoi && t1 && <span className="text-xs text-blue-700 dark:text-blue-300">Λόγος</span>}
                                                     <span className="text-xs text-gray-500">
                                                         {t1?.category === 'senior' ? 'Λύκειο' : 'Γυμνάσιο'}
                                                     </span>
@@ -1991,6 +2261,7 @@ export default function AdminDashboard() {
                                                     <span className="font-semibold dark:text-white truncate">
                                                         {match.team2Id ? (t2 ? t2.name : 'Unknown Team') : 'Bye'}
                                                     </span>
+                                                    {isDitoi && t2 && <span className="text-xs text-red-700 dark:text-red-300">Αντίλογος</span>}
                                                     <span className="text-xs text-gray-500">
                                                         {t2?.category === 'senior' ? 'Λύκειο' : 'Γυμνάσιο'}
                                                     </span>
@@ -2003,7 +2274,36 @@ export default function AdminDashboard() {
                                             <div>K1: {judge?.name || '-'}</div>
                                             <div>K2: {judge2?.name || '-'}</div>
                                             <div>K3: {judge3?.name || '-'}</div>
+                                            {isEikonikes && <div>K4: {judge4?.name || '-'}</div>}
                                         </div>
+                                        {currentCompetition?.type !== 'protreptikoi' && match.team1Id && match.team2Id && (
+                                            <div className="mt-2 pt-2 border-t dark:border-gray-600 flex flex-wrap gap-1 justify-center">
+                                                {isDitoi && (
+                                                  <button
+                                                    onClick={() => {
+                                                      const others = roundMatches.filter(rm => rm.id !== match.id);
+                                                      savePairings([...others, { ...match, team1Id: match.team2Id, team2Id: match.team1Id }], round.id);
+                                                    }}
+                                                    className="px-2 py-1 text-xs rounded bg-gray-100 dark:bg-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-200 w-full"
+                                                  >Αντιστροφή Λόγου / Αντιλόγου</button>
+                                                )}
+                                                <span className="text-xs text-gray-500 mr-1">Νίκη:</span>
+                                                <button 
+                                                    onClick={() => updateMatch(match.id, { winnerTeamId: match.team1Id, isDraw: false })}
+                                                    className={`px-2 py-1 text-xs rounded ${match.winnerTeamId === match.team1Id ? 'bg-blue-600 text-white' : 'bg-gray-100 dark:bg-gray-600 text-gray-700 dark:text-gray-300 hover:bg-blue-100'}`}
+                                                >{isDitoi ? `Λόγος: ${t1?.name || ''}` : (t1?.name || 'Ομάδα 1')}</button>
+                                                <button 
+                                                    onClick={() => updateMatch(match.id, { winnerTeamId: match.team2Id, isDraw: false })}
+                                                    className={`px-2 py-1 text-xs rounded ${match.winnerTeamId === match.team2Id ? 'bg-red-600 text-white' : 'bg-gray-100 dark:bg-gray-600 text-gray-700 dark:text-gray-300 hover:bg-red-100'}`}
+                                                >{isDitoi ? `Αντίλογος: ${t2?.name || ''}` : (t2?.name || 'Ομάδα 2')}</button>
+                                                {!isDitoi && (
+                                                <button 
+                                                    onClick={() => updateMatch(match.id, { winnerTeamId: null, isDraw: true })}
+                                                    className={`px-2 py-1 text-xs rounded ${match.isDraw ? 'bg-amber-600 text-white' : 'bg-gray-100 dark:bg-gray-600 text-gray-700 dark:text-gray-300 hover:bg-amber-100'}`}
+                                                >Ισοπαλία</button>
+                                                )}
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             })}
@@ -2112,17 +2412,37 @@ export default function AdminDashboard() {
         </div>
       </header>
 
+      {allJudgesSubmittedForActiveRound && (
+        <div className="mx-4 mb-0">
+          <div className="bg-green-600 text-white px-6 py-4 rounded-lg shadow-lg flex items-center justify-between gap-4 animate-pulse">
+            <div className="flex items-center gap-3">
+              <Bell className="w-6 h-6 flex-shrink-0" />
+              <div>
+                <p className="font-bold text-lg">Όλοι οι κριτές έχουν υποβείλει την βαθμολογία τους</p>
+                <p className="text-green-100 text-sm">Είναι η σειρά σας να ολοκληρώσετε τον γύρο «{activeRound?.name}» και να προχωρήσετε στην επόμενη φάση.</p>
+              </div>
+            </div>
+            <button
+              onClick={() => { setActiveTab('scores'); }}
+              className="bg-white text-green-700 px-4 py-2 rounded font-bold hover:bg-green-50 shrink-0"
+            >
+              Βαθμολογίες
+            </button>
+          </div>
+        </div>
+      )}
+
       <main className="flex-1 p-4 container mx-auto max-w-6xl flex flex-col md:flex-row gap-4">
         <nav className="w-full md:w-64 space-y-2">
           {[
-            { id: 'schools', label: 'Σχολεία', icon: School, count: schools.length },
+            ...(!isEikonikes ? [{ id: 'schools', label: 'Σχολεία', icon: School, count: schools.length }] : []),
             { id: 'classes', label: 'Αίθουσες', icon: LayoutGrid, count: classes.length },
             { id: 'teams', label: 'Ομάδες', icon: Flag, count: teams.length },
             { id: 'students', label: 'Μαθητές', icon: Users, count: students.length },
             { id: 'judges', label: 'Κριτές', icon: Gavel, count: judges.length },
             { id: 'rounds', label: 'Γύροι / Θέματα', icon: FileText },
             { id: 'tournament', label: 'Κληρώσεις', icon: Trophy },
-            { id: 'scores', label: 'Βαθμολογίες', icon: Award },
+            { id: 'scores', label: 'Βαθμολογίες', icon: Award, badge: allJudgesSubmittedForActiveRound ? 'ready' : null },
             { id: 'results', label: 'Αποτελέσματα', icon: BarChart },
             { id: 'chat', label: 'Συνομιλία', icon: MessageSquare, badge: unreadMessages.length },
             { id: 'settings', label: 'Ρυθμίσεις', icon: AlertCircle },
@@ -2150,7 +2470,12 @@ export default function AdminDashboard() {
                           {tab.count}
                       </span>
                   )}
-                  {tab.badge > 0 && (
+                  {tab.badge === 'ready' && (
+                      <span className="bg-green-500 text-white text-xs rounded-full w-5 h-5 flex items-center justify-center animate-pulse" title="Όλοι οι κριτές έχουν υποβείλει">
+                          ✓
+                      </span>
+                  )}
+                  {typeof tab.badge === 'number' && tab.badge > 0 && (
                       <span className="bg-red-500 text-white text-xs rounded-full w-5 h-5 flex items-center justify-center animate-pulse">
                           {tab.badge}
                       </span>

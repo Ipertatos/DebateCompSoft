@@ -4,6 +4,7 @@ import { DataProvider, useData } from './context/DataContext';
 import Landing from './pages/Landing';
 import AdminDashboard from './pages/AdminDashboard';
 import JudgeDashboard from './pages/JudgeDashboard';
+import TestLogic from './pages/TestLogic';
 
 // Protected Route Components
 const AdminRoute = ({ children }) => {
@@ -28,6 +29,7 @@ function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Landing />} />
+          <Route path="/test" element={<TestLogic />} />
           <Route 
             path="/admin" 
             element={

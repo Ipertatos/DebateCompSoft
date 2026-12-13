@@ -36,13 +36,15 @@ export const initialClasses = [
 // Criteria Definition
 const standardCriteria = [
     { name: 'Μ (Μεθοδολογία)', max: 10 },
-    { name: 'Ε (Επιχειρηματολογία)', max: 10 }, // x2 for 1st Speaker Prop
+    { name: 'Ε (Επιχειρηματολογία)', max: 10 }, // copied into Αντίλογος for 1st speaker of Λόγος
     { name: 'Δ (Δομή)', max: 10 },
     { name: 'Ο (Ομαδικότητα)', max: 10 },
     { name: 'Υ (Ύφος)', max: 10 },
     { name: 'Σ (Συμμετοχή)', max: 10 },
-    { name: 'Α (Αντίκρουση)', max: 10 }, // N/A for 1st Speaker Prop
+    { name: 'Α (Αντίλογος)', max: 10 }, // 1st speaker of Λόγος copies Επιχειρηματολογία
 ];
+
+export const ditoiCriteria = standardCriteria;
 
 export const initialRounds = [
   { 

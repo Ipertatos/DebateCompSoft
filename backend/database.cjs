@@ -181,6 +181,12 @@ async function initDb() {
     await addColumnIfNotExists(client, 'matches', 'competitionId', 'TEXT');
     await addColumnIfNotExists(client, 'matches', 'judgeId2', 'TEXT');
     await addColumnIfNotExists(client, 'matches', 'judgeId3', 'TEXT');
+    await addColumnIfNotExists(client, 'matches', 'judgeId4', 'TEXT');
+    await addColumnIfNotExists(client, 'matches', 'winnerTeamId', 'TEXT');
+    await addColumnIfNotExists(client, 'matches', 'isDraw', 'INTEGER DEFAULT 0');
+
+    await addColumnIfNotExists(client, 'scores', 'isFinal', 'INTEGER DEFAULT 0');
+    await addColumnIfNotExists(client, 'scores', 'comment', 'TEXT');
 
     // Messages
     await runCreateTable(client, `

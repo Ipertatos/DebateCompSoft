@@ -157,7 +157,10 @@ export const DataProvider = ({ children }) => {
 
   const addTeam = async (team) => {
     if (!currentCompetition) return;
-    if (team.type === 'school' && team.schoolId) {
+    // Eikonikes / discreet teams: no school check
+    if (currentCompetition.type === 'eikonikes' || team.type === 'discreet') {
+      // No school validation
+    } else if (team.type === 'school' && team.schoolId) {
       const existing = teams.find(t => t.schoolId === team.schoolId);
       if (existing) {
         throw new Error('Αυτό το σχολείο έχει ήδη ομάδα!');
@@ -205,13 +208,20 @@ export const DataProvider = ({ children }) => {
       // Optimistic update
       setStudents(prev => prev.map(s => s.id === id ? { ...s, ...updates } : s));
       try {
-          await fetch(`${API_URL}/students/${id}`, {
+          const res = await fetch(`${API_URL}/students/${id}`, {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(updates)
           });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Update failed');
+          // Re-apply server response so we're correct even if fetchData overwrote our optimistic update
+          if (data.id && (data.name !== undefined || data.teamId !== undefined)) {
+              setStudents(prev => prev.map(s => s.id === id ? { ...s, ...data } : s));
+          }
       } catch (e) {
           console.error("Failed to update student", e);
+          await fetchData(); // Rollback: restore from server
       }
   };
 
@@ -331,7 +341,7 @@ export const DataProvider = ({ children }) => {
     };
 
     setScores(prev => {
-      const existing = prev.findIndex(s => s.studentId === parsedScore.studentId && s.judgeId === parsedScore.judgeId && s.roundId === parsedScore.roundId);
+      const existing = prev.findIndex(s => s.studentId === parsedScore.studentId && s.judgeId === parsedScore.judgeId && s.roundId === parsedScore.roundId && (s.speakerRole || '') === (parsedScore.speakerRole || ''));
       if (existing >= 0) {
         const updated = [...prev];
         updated[existing] = parsedScore;
@@ -354,6 +364,50 @@ export const DataProvider = ({ children }) => {
   const deleteScore = async (id) => {
     await fetch(`${API_URL}/scores/${id}`, { method: 'DELETE' });
     setScores(prev => prev.filter(s => s.id !== id));
+  };
+
+  const finalizeScore = async (id) => {
+    const res = await fetch(`${API_URL}/scores/${id}/finalize`, { method: 'PUT' });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to finalize');
+    }
+    const data = await res.json();
+    setScores(prev => prev.map(s => s.id === id ? { ...s, isFinal: 1 } : s));
+    return data;
+  };
+
+  const updateMatch = async (matchId, { winnerTeamId, isDraw }) => {
+    const res = await fetch(`${API_URL}/matches/${matchId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ winnerTeamId, isDraw })
+    });
+    if (!res.ok) throw new Error('Failed to update match');
+    const data = await res.json();
+    setMatches(prev => prev.map(m => m.id === matchId ? { ...m, ...data } : m));
+    return data;
+  };
+
+  // Helpers for score aggregation (sum from all judges)
+  // When a student has multiple roles in a round, use the ROLE with the highest total (sum of all judges for that role)
+  const getSpeakerScoreForRound = (studentId, roundId) => {
+    const studentScores = scores.filter(sc => sc.studentId === studentId && sc.roundId === roundId);
+    const byRole = {};
+    studentScores.forEach(sc => {
+      const role = sc.speakerRole || '1';
+      if (!byRole[role]) byRole[role] = [];
+      byRole[role].push(sc.scoreValue || 0);
+    });
+    const sumsPerRole = Object.values(byRole).map(vals => vals.reduce((a, b) => a + b, 0));
+    return sumsPerRole.length > 0 ? Math.max(...sumsPerRole) : 0;
+  };
+
+  const getTeamScoreForRound = (teamId, roundId) => {
+    const teamStudentIds = new Set(students.filter(s => s.teamId === teamId).map(s => s.id));
+    return scores
+      .filter(sc => sc.roundId === roundId && teamStudentIds.has(sc.studentId))
+      .reduce((sum, sc) => sum + (sc.scoreValue || 0), 0);
   };
 
   const clearAllScores = async () => {
@@ -432,13 +486,12 @@ export const DataProvider = ({ children }) => {
         }
     }
 
-    // Helper to calculate team score for a specific round
+    // Helper to calculate team score for a specific round (sum ALL scores; speaker standings use max per position)
     const getTeamScore = (teamId, roundId) => {
-       const teamStudents = students.filter(s => s.teamId === teamId);
-       return teamStudents.reduce((total, s) => {
-         const score = scores.find(sc => sc.studentId === s.id && sc.roundId === roundId);
-         return total + (score ? score.scoreValue : 0);
-       }, 0);
+       const teamStudentIds = new Set(students.filter(s => s.teamId === teamId).map(s => s.id));
+       return scores
+         .filter(sc => sc.roundId === roundId && teamStudentIds.has(sc.studentId))
+         .reduce((sum, sc) => sum + (sc.scoreValue || 0), 0);
     };
 
     // Helper to build standings with win/loss record
@@ -460,20 +513,31 @@ export const DataProvider = ({ children }) => {
          if (m.team1Id && m.team2Id) {
             const score1 = getTeamScore(m.team1Id, m.roundId);
             const score2 = getTeamScore(m.team2Id, m.roundId);
-            
             const t1 = stats.find(s => s.id === m.team1Id);
             const t2 = stats.find(s => s.id === m.team2Id);
             
             if(t1) t1.points += score1;
             if(t2) t2.points += score2;
             
-            if (score1 > score2) {
-              if(t1) t1.wins += 1;
-            } else if (score2 > score1) {
-              if(t2) t2.wins += 1;
+            const isDitoiComp = currentCompetition?.type === 'ditoi';
+            if (isDitoiComp) {
+              if (m.winnerTeamId === m.team1Id) { if(t1) t1.wins += 1; }
+              else if (m.winnerTeamId === m.team2Id) { if(t2) t2.wins += 1; }
+              else if (score1 > score2) { if(t1) t1.wins += 1; }
+              else if (score2 > score1) { if(t2) t2.wins += 1; }
+            } else if (m.winnerTeamId || m.isDraw) {
+              if (m.isDraw) {
+                if(t1) t1.wins += 0.5;
+                if(t2) t2.wins += 0.5;
+              } else if (m.winnerTeamId === m.team1Id) {
+                if(t1) t1.wins += 1;
+              } else if (m.winnerTeamId === m.team2Id) {
+                if(t2) t2.wins += 1;
+              }
             } else {
-              if(t1) t1.wins += 0.5;
-              if(t2) t2.wins += 0.5;
+              if (score1 > score2) { if(t1) t1.wins += 1; }
+              else if (score2 > score1) { if(t2) t2.wins += 1; }
+              else { if(t1) t1.wins += 0.5; if(t2) t2.wins += 0.5; }
             }
          } else if (m.team1Id && !m.team2Id) {
             const t1 = stats.find(s => s.id === m.team1Id);
@@ -521,11 +585,14 @@ export const DataProvider = ({ children }) => {
 
     if (roundNumber === 1) {
       const isProtreptikoi = currentCompetition?.type === 'protreptikoi';
-      newMatches = generateRound1Pairings(teamsToPair, availableJudges, classes, autoAssignJudges, isProtreptikoi);
+      const isEikonikes = currentCompetition?.type === 'eikonikes';
+      newMatches = generateRound1Pairings(teamsToPair, availableJudges, classes, autoAssignJudges, isProtreptikoi, isEikonikes);
     } else if (roundNumber === 2) {
-      newMatches = generateRound2Pairings(standingsToPair, availableJudges, classes);
+      const isEikonikes = currentCompetition?.type === 'eikonikes';
+      newMatches = generateRound2Pairings(standingsToPair, availableJudges, classes, isEikonikes);
     } else if (roundNumber === 3) {
-      newMatches = generateRound3Pairings(standingsToPair, availableJudges, classes);
+      const isEikonikes = currentCompetition?.type === 'eikonikes';
+      newMatches = generateRound3Pairings(standingsToPair, availableJudges, classes, isEikonikes);
     }
 
     return newMatches;
@@ -572,7 +639,8 @@ export const DataProvider = ({ children }) => {
       judges, addJudge, removeJudge, updateJudge,
       classes, addClass, removeClass,
       rounds, addRound, removeRound, updateRoundStatus,
-      scores, addScore, updateScore, deleteScore, clearAllScores,
+      scores, addScore, updateScore, deleteScore, clearAllScores, finalizeScore,
+      updateMatch, getTeamScoreForRound, getSpeakerScoreForRound,
       messages, sendMessage,
       matches, generatePairings, savePairings,
       currentUser, login, logout,

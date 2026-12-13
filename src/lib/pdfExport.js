@@ -33,14 +33,13 @@ export const exportTournamentData = (rounds, matches, teams, judges, scores, stu
       const t2 = teams.find(t => t.id === m.team2Id);
       const judge = judges.find(j => j.id === m.judgeId);
       
-      // Calculate scores
+      // Sum every judge's ballot for this team and round.
       const getTeamScore = (teamId) => {
         if (!teamId) return '-';
-        const teamStudents = students.filter(s => s.teamId === teamId);
-        return teamStudents.reduce((total, s) => {
-            const sc = scores.find(score => score.studentId === s.id && score.roundId === round.id);
-            return total + (sc ? sc.scoreValue : 0);
-        }, 0);
+        const teamStudentIds = new Set(students.filter(s => s.teamId === teamId).map(s => s.id));
+        return scores
+          .filter(sc => sc.roundId === round.id && teamStudentIds.has(sc.studentId))
+          .reduce((sum, sc) => sum + (sc.scoreValue || 0), 0);
       };
 
       const score1 = getTeamScore(m.team1Id);
