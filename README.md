@@ -1,25 +1,94 @@
-# Debate Competition Software
+# DebateCompSoft
 
-## PostgreSQL Setup
+Οδηγίες για το GitHub και το Docker. Το Docker σηκώνει τη σελίδα μαζί με μια δική του βάση PostgreSQL και δεν πειράζει τη βάση που ήδη τρέχει στον υπολογιστή.
 
-This application uses PostgreSQL as its database. Configure the connection via environment variables:
+## GitHub
 
-1. **Create the database** (if it doesn't exist):
-   ```bash
-   createdb debatecomp
-   ```
-   Or in `psql`: `CREATE DATABASE debatecomp;`
+1. Ανοίξτε το [github.com](https://github.com) και συνδεθείτε. Αν δεν έχετε λογαριασμό, φτιάξτε έναν από το Sign up.
+2. Εγκαταστήστε το Git για Windows από το [git-scm.com/download/win](https://git-scm.com/download/win). Αφήστε τις προεπιλογές του οδηγού.
+3. Κλείστε και ξανανοίξτε το PowerShell, ώστε να βλέπει την εντολή `git`.
+4. Κατεβάστε το πρόγραμμα:
 
-2. **Set connection details** – copy `.env.example` to `.env` and configure:
-   ```bash
-   cp .env.example .env
-   ```
-   Edit `.env` with your PostgreSQL credentials (DATABASE_URL or PGHOST/PGUSER/PGPASSWORD/PGDATABASE).
+```bash
+git clone https://github.com/Ipertatos/DebateCompSoft.git
+cd DebateCompSoft
+```
 
-3. **Run the app** – tables are created automatically on first connection.
+Ο κλάδος που χρησιμοποιείται για τον κώδικα είναι ο `master`. Τα αρχεία του Docker είναι στον κλάδο `docker`.
 
-## Migrating from SQLite
+Αν θέλετε να στέλνετε αλλαγές πίσω στο GitHub, φτιάξτε από το προφίλ σας ένα Personal Access Token με δικαίωμα `repo`. Την πρώτη φορά που θα κάνετε `git push`, τα Windows θα ζητήσουν σύνδεση. Όνομα χρήστη είναι το όνομα στο GitHub. Κωδικός είναι το token, όχι ο κωδικός της ιστοσελίδας.
 
-1. Create the PostgreSQL database and start the server once so tables are created.
-2. Run the migration script: `node backend/migrate-sqlite-to-postgres.cjs [path/to/debate.sqlite]`
-3. Default path is `backend/debate.sqlite` if no path is given.
+## Docker
+
+Τα αρχεία είναι στον φάκελο `docker` του κλάδου `docker`.
+
+1. Κατεβάστε το Docker Desktop για Windows από το [docker.com/products/docker-desktop](https://www.docker.com/products/docker-desktop/) και εγκαταστήστε το.
+2. Το Docker θέλει το Windows Subsystem for Linux. Ανοίξτε το PowerShell ως διαχειριστής και τρέξτε:
+
+```bash
+wsl --install
+```
+
+3. Κάντε επανεκκίνηση όταν το ζητήσει.
+4. Ανοίξτε το Docker Desktop και περιμένετε μέχρι να γράψει ότι η μηχανή τρέχει. Αν μείνει σταματημένο και αναφέρει ενημέρωση του WSL, τελειώστε πρώτα το βήμα 2.
+5. Από τον φάκελο του προγράμματος:
+
+```bash
+git checkout docker
+cd docker
+docker compose up --build
+```
+
+Την πρώτη φορά κατεβάζει τις εικόνες και εγκαθιστά τα πακέτα. Μπορεί να πάρει αρκετά λεπτά. Αφήστε το παράθυρο ανοιχτό.
+
+Στον browser ανοίξτε το [http://localhost:5174](http://localhost:5174).
+
+Η σελίδα μέσα στο container ακούει στη θύρα 5173. Στον υπολογιστή ανοίγει στη 5174, γιατί η 5173 μπορεί να χρησιμοποιείται ήδη από τον τοπικό server ανάπτυξης.
+
+### Είσοδος
+
+Διαλέξτε ή φτιάξτε διαγωνισμό. Για είσοδο διοργανωτή, ο κωδικός είναι `admin123`.
+
+Η βάση που φτιάχνει το Docker είναι καινούργια και άδεια.
+
+| Ρύθμιση | Τιμή |
+| --- | --- |
+| Χρήστης βάσης | postgres |
+| Κωδικός βάσης | postgres |
+| Όνομα βάσης | debatecomp |
+| Σελίδα | http://localhost:5174 |
+
+### Σταμάτημα
+
+Για να το σταματήσετε, πατήστε Ctrl+C στο παράθυρο που τρέχει, ή από τον φάκελο `docker`:
+
+```bash
+docker compose down
+```
+
+Τα δεδομένα μένουν. Την επόμενη φορά αρκεί το `docker compose up`, χωρίς `--build`, εκτός αν άλλαξε ο κώδικας.
+
+Για να σβηστεί και η βάση:
+
+```bash
+docker compose down -v
+```
+
+### Αν κάτι δεν ξεκινά
+
+- Το `docker` δεν αναγνωρίζεται: κλείστε το PowerShell, ανοίξτε το ξανά, και βεβαιωθείτε ότι το Docker Desktop τρέχει.
+- Η μηχανή είναι σταματημένη ή χρειάζεται WSL: τρέξτε `wsl --install` ως διαχειριστής και κάντε επανεκκίνηση.
+- Η σελίδα δεν ανοίγει: κοιτάξτε το παράθυρο του `docker compose`. Η πρώτη εκκίνηση τελειώνει μόνο όταν η βάση είναι έτοιμη.
+- Η θύρα 5174 είναι πιασμένη: στο `docker/docker-compose.yml` αλλάξτε το `"5174:5173"` σε άλλη ελεύθερη θύρα, για παράδειγμα `"5175:5173"`.
+- Ο δίσκος είναι γεμάτος: το Docker θέλει μερικά gigabyte για τις εικόνες.
+
+## Χωρίς Docker
+
+Για τοπική εκτέλεση, η εφαρμογή χρησιμοποιεί PostgreSQL. Ορίστε `DATABASE_URL` ή `PGHOST`, `PGUSER`, `PGPASSWORD` και `PGDATABASE` σε ένα αρχείο `.env` στον φάκελο του προγράμματος. Οι πίνακες δημιουργούνται στην πρώτη σύνδεση.
+
+```bash
+npm install
+npm run live
+```
+
+Η σελίδα ανοίγει στο [http://localhost:5173](http://localhost:5173).
