@@ -1,0 +1,40 @@
+# From the docker folder: docker compose up --build
+# Open http://localhost:5174
+# docker compose down -v removes the database volume.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: debatecomp
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d debatecomp"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: debatecomp
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/debatecomp
+    ports:
+      - "5174:5173"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
